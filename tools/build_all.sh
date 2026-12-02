@@ -1,5 +1,5 @@
 #!/bin/sh
-# One command from your Harry Potter and the Chamber of Secrets disc to the Mac app and the iPad app.
+# One command from your Harry Potter and the Chamber of Secrets disc to the Mac app and the iPhone/iPad app.
 # Usage: tools/build_all.sh <disc.iso | mounted disc folder> [--mac-only]
 # The disc is only read the first time; after that the game files in gamedata/hp2 are reused.
 set -e
@@ -19,7 +19,7 @@ for p in llvm lld cmake ninja sdl3 libvorbis unshield; do
 done
 [ -z "$missing" ] || { echo "missing Homebrew packages, run: brew install$missing" >&2; exit 1; }
 if [ "$MAC_ONLY" = 0 ] && ! xcrun --sdk iphoneos --show-sdk-path >/dev/null 2>&1; then
-  echo "the iPad build needs Xcode (the Command Line Tools alone aren't enough); use --mac-only without it" >&2; exit 1
+  echo "the iPhone/iPad build needs Xcode (the Command Line Tools alone aren't enough); use --mac-only without it" >&2; exit 1
 fi
 
 step() { printf '\n== %s\n' "$1"; }
@@ -56,10 +56,10 @@ step "Mac app"
 tools/recomp/make_app.sh
 
 if [ "$MAC_ONLY" = 0 ]; then
-  step "iPad app"
+  step "iPhone and iPad app"
   tools/ios/build_ios.sh device
 fi
 
 step "Done"
 echo "Mac:  $ROOT/build/Harry Potter and the Chamber of Secrets.app"
-[ "$MAC_ONLY" = 1 ] || echo "iPad: $ROOT/build/ios/HP2-unsigned.ipa (install with Sideloadly or AltStore)"
+[ "$MAC_ONLY" = 1 ] || echo "iPhone/iPad: $ROOT/build/ios/HP2-unsigned.ipa (install with Sideloadly or AltStore)"

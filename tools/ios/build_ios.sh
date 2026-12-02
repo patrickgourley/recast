@@ -43,7 +43,7 @@ cp "$ROOT/build/reflaunch/Game.exe" "$APP/Game.exe"
 [ -f "$ROOT/build/ios/controls.rgba" ] || "$ROOT/tools/ios/make_controls.sh"
 cp "$ROOT/build/ios/controls.rgba" "$APP/controls.rgba"
 if [ -f "$ROOT/build/recomp/HP2.png" ]; then
-  for s in 120 152 167 1024; do sips -z $s $s "$ROOT/build/recomp/HP2.png" --out "$APP/AppIcon$s.png" >/dev/null; done
+  for s in 120 152 167 180 1024; do sips -z $s $s "$ROOT/build/recomp/HP2.png" --out "$APP/AppIcon$s.png" >/dev/null; done
 fi
 PLATFORM=iPhoneOS; [ "$KIND" = simulator ] && PLATFORM=iPhoneSimulator
 cat > "$APP/Info.plist" <<EOF
@@ -59,11 +59,14 @@ cat > "$APP/Info.plist" <<EOF
 	<key>CFBundleShortVersionString</key><string>0.1</string>
 	<key>CFBundleVersion</key><string>1</string>
 	<key>CFBundleSupportedPlatforms</key><array><string>$PLATFORM</string></array>
+	<key>CFBundleIcons</key><dict><key>CFBundlePrimaryIcon</key><dict><key>CFBundleIconFiles</key>
+		<array><string>AppIcon120</string><string>AppIcon180</string></array></dict></dict>
 	<key>CFBundleIcons~ipad</key><dict><key>CFBundlePrimaryIcon</key><dict><key>CFBundleIconFiles</key>
 		<array><string>AppIcon120</string><string>AppIcon152</string><string>AppIcon167</string></array></dict></dict>
 	<key>MinimumOSVersion</key><string>17.0</string>
-	<key>UIDeviceFamily</key><array><integer>2</integer></array>
+	<key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
 	<key>UIRequiresFullScreen</key><true/>
+	<key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
 	<key>UISupportedInterfaceOrientations~ipad</key><array><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
 	<key>UIStatusBarHidden</key><true/>
 	<key>UIViewControllerBasedStatusBarAppearance</key><false/>

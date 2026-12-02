@@ -113,21 +113,28 @@ static void UpdateLayout()
 	L.gx = (L.w - L.gw) * 0.5f; L.gy = (L.h - L.gh) * 0.5f;
 	L.r = std::clamp(L.h * 0.07f, 34.0f, 56.0f);
 	float r = L.r;
+	// Controls stay clear of the iPhone's camera housing, rounded corners and home indicator.
+	float left = 0, right = L.w, top0 = 0, bottom = L.h;
+	SDL_Rect safe;
+	if (HostWindow && SDL_GetWindowSafeArea(HostWindow, &safe) && safe.w > 0 && safe.h > 0)
+	{
+		left = (float)safe.x; right = (float)(safe.x + safe.w); top0 = (float)safe.y; bottom = (float)(safe.y + safe.h);
+	}
 	auto place = [&](int i, float x, float y, float radius) { Buttons[i].x = x; Buttons[i].y = y; Buttons[i].r = radius; };
-	float cx = L.w - 1.7f * r, cy = L.h - 1.7f * r;
+	float cx = right - 1.7f * r, cy = bottom - 1.7f * r;
 	place(ButtonCast, cx, cy, 1.3f * r);
 	place(ButtonJump, cx - 2.7f * r, cy + 0.3f * r, r);
 	place(ButtonPotion, cx + 0.2f * r, cy - 2.7f * r, r);
 	// The top buttons sit in the margins beside the 4:3 picture when there are any, clear of the
 	// HUD's health bolt in the picture's top-left corner.
-	float margin = L.gx, top = 0.8f * r;
+	float margin = std::min(L.gx - left, right - (L.gx + L.gw)), top = 0.8f * r;
 	if (margin > 2 * 0.6f * r) top = std::min(top, margin * 0.46f);
 	float tx = margin > 2 * 0.6f * r ? margin * 0.5f : 1.2f * r;
-	place(ButtonMap, L.w - tx, top + 0.4f * r, top);
-	place(ButtonMenu, tx, top + 0.4f * r, top);
-	place(ButtonSkip, L.w - 1.7f * r, 1.2f * r, r);
+	place(ButtonMap, right - tx, top0 + top + 0.4f * r, top);
+	place(ButtonMenu, left + tx, top0 + top + 0.4f * r, top);
+	place(ButtonSkip, right - 1.7f * r, top0 + 1.2f * r, r);
 	L.stickR = 1.6f * r;
-	L.stickX = 2.3f * r; L.stickY = L.h - 2.3f * r;
+	L.stickX = left + 2.3f * r; L.stickY = bottom - 2.3f * r;
 }
 
 static bool ButtonShown(int i)
