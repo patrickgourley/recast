@@ -1,0 +1,3954 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 7a476753..71e01be8 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -128,6 +128,8 @@ set(SURREALCOMMON_SOURCES
+ 	SurrealEngine/Render/VisibleFrame.cpp
+ 	SurrealEngine/Render/VisibleFrame.h
+ 	SurrealEngine/Render/VisibleMesh.cpp
++	SurrealEngine/Render/SkeletalPose.cpp
++	SurrealEngine/Render/SkeletalPose.h
+ 	SurrealEngine/Render/VisibleMesh.h
+ 	SurrealEngine/Render/VisibleNode.cpp
+ 	SurrealEngine/Render/VisibleNode.h
+@@ -207,6 +209,8 @@ set(SURREALCOMMON_SOURCES
+ 	SurrealEngine/Native/NScriptedTexture.h
+ 	SurrealEngine/Native/NObject.h
+ 	SurrealEngine/Native/NActor.cpp
++	SurrealEngine/Native/NHarryPotter2.cpp
++	SurrealEngine/Native/NHarryPotter2.h
+ 	SurrealEngine/Native/N227Emitter.h
+ 	SurrealEngine/Native/N227Emitter.cpp
+ 	SurrealEngine/Native/N227Projector.h
+diff --git a/SurrealEngine/Audio/AudioSource.cpp b/SurrealEngine/Audio/AudioSource.cpp
+index 4680c5ec..f376e419 100644
+--- a/SurrealEngine/Audio/AudioSource.cpp
++++ b/SurrealEngine/Audio/AudioSource.cpp
+@@ -359,6 +359,9 @@ public:
+ 			stb_vorbis_close(handle);
+ 		handle = nullptr;
+ 		stream_byte_offset = 0;
++		pcm = nullptr;
++		pcm_position = 0;
++		pcm_samples = 0;
+ 
+ 		int error = 0;
+ 		handle = stb_vorbis_open_pushdata(filedata.data(), (int)filedata.size(), &stream_byte_offset, &error, nullptr);
+@@ -391,6 +394,8 @@ public:
+ 
+ 			int samples = pcm_samples - pcm_position;
+ 			if (samples > data_left) samples = data_left;
++			if (samples <= 0)
++				break;
+ 
+ 			int buffer_pos = (data_requested - data_left) * stream_info.channels;
+ 			int c = stream_info.channels;
+diff --git a/SurrealEngine/Engine.cpp b/SurrealEngine/Engine.cpp
+index 6908d4d7..9d17736b 100644
+--- a/SurrealEngine/Engine.cpp
++++ b/SurrealEngine/Engine.cpp
+@@ -1,5 +1,8 @@
+ 
+ #include "Precomp.h"
++#include <sstream>
++#include <fstream>
++#include <unordered_map>
+ #include "Engine.h"
+ #include "Utils/File.h"
+ #include "Utils/StrTools.h"
+@@ -14,6 +17,9 @@
+ #include "Packages/Core/Properties/UStringProperty.h"
+ #include "Packages/Core/Properties/UFloatProperty.h"
+ #include "Packages/Core/Properties/UIntProperty.h"
++#include "Packages/Core/Properties/UBoolProperty.h"
++#include "Packages/Core/Properties/UByteProperty.h"
++#include "Packages/Engine/Actors/Inventory/UWeapon.h"
+ #include "Packages/Engine/UClient.h"
+ #include "Packages/Engine/UConsole.h"
+ #include "Packages/Engine/UViewport.h"
+@@ -124,6 +130,8 @@ void Engine::Run()
+ 	LogMessage("Loaded key bindings");
+ 	LogGamePackageSHA1Sums();
+ 
++	UMesh::StrictSequenceLookup = LaunchInfo.IsHarryPotter2();
++
+ 	OpenWindow();
+ 
+ 	audiodev->InitDevice();
+@@ -233,6 +241,13 @@ void Engine::Run()
+ 				});
+ 		}
+ 
++		if (getenv("UE1PAD_TRACE_VIEW"))
++			TraceView(levelElapsed);
++		if (LaunchInfo.IsHarryPotter2())
++			UpdateActorShadows();
++		if (getenv("UE1PAD_STATE_TRACE"))
++			TraceState();
++
+ 		UpdateAudio();
+ 
+ 		viewport->SetViewportRect(0, 0, engine->window->GetPixelWidth(), engine->window->GetPixelHeight());
+@@ -726,6 +741,9 @@ void Engine::LoadMap(const UnrealURL& url, const std::map<std::string, std::stri
+ 		}
+ 	}
+ 
++	if (LaunchInfo.IsHarryPotter2())
++		RestorePersistentActors();
++
+ 	LinkActorsToLevel();
+ 
+ 	// Find the game info class
+@@ -770,10 +788,15 @@ void Engine::LoadMap(const UnrealURL& url, const std::map<std::string, std::stri
+ 		// Note: the events may spawn actors. We can't use iterators here.
+ 		// Spawned objects must be initialized twice.
+ 		// DX breaks if SetInitialState isn't called a second time on the spawned inventory after DeusExCarcass.PostBeginPlay finishes.
+-		for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::PreBeginPlay); }
+-		for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::BeginPlay); }
+-		for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::PostBeginPlay); }
+-		for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::SetInitialState); }
++		// HP2 (like the original engine) gives actors spawned by these events their begin-play events
++		// once, from Spawn; running them again duplicates what they spawn (a second SpellCursor,
++		// gesture sprite and HUD status groups).
++		size_t placedCount = LaunchInfo.IsHarryPotter2() ? Level->Actors.size() : SIZE_MAX;
++		auto initCount = [&]() { return std::min(Level->Actors.size(), placedCount); };
++		for (size_t i = 0; i < initCount(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::PreBeginPlay); }
++		for (size_t i = 0; i < initCount(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::BeginPlay); }
++		for (size_t i = 0; i < initCount(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::PostBeginPlay); }
++		for (size_t i = 0; i < initCount(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::SetInitialState); }
+ 
+ 		if (engine->LaunchInfo.IsDeusEx())
+ 		{
+@@ -932,6 +955,14 @@ void Engine::SaveGameToSlot(int32_t slotNum, const std::string& saveDescription)
+ 	}
+ }
+ 
++std::string Engine::GetTravelPlayerName(const UnrealURL& url)
++{
++	std::string playerName = url.GetOption("Name");
++	if (playerName.empty())
++		playerName = packages->GetIniValue("system", "URL", "Name");
++	return playerName;
++}
++
+ std::map<std::string, std::string> Engine::CreateTravelInfo(bool transferItems)
+ {
+ 	auto travelInfo = Level->TravelInfo;
+@@ -942,6 +973,14 @@ std::map<std::string, std::string> Engine::CreateTravelInfo(bool transferItems)
+ 		{
+ 			std::string playerName = engine->LaunchInfo.ue1Version > 219 ? pawn->PlayerReplicationInfo()->PlayerName() : std::string("Player"); // To do: how to get the travel player name?
+ 			travelInfo[playerName] = ActorTravelInfo::Create(pawn, transferItems);
++
++			// HP2 renames the possessed placed Harry, so also file the travel data under the URL name LoginPlayer looks up.
++			if (LaunchInfo.IsHarryPotter2())
++			{
++				std::string urlName = GetTravelPlayerName(LevelInfo->URL);
++				if (!urlName.empty())
++					travelInfo[urlName] = travelInfo[playerName];
++			}
+ 		}
+ 	}
+ 	return travelInfo;
+@@ -972,6 +1011,9 @@ void Engine::LoginPlayer()
+ 	if (!error.empty() || !failcode.empty())
+ 		Exception::Throw("GameInfo prelogin failed: " + error + " (" + failcode + ")");
+ 
++	if (LaunchInfo.IsHarryPotter2())
++		PrepareHarryPotter2PlacedPlayer(pawnClass);
++
+ 	// Create viewport pawn
+ 	size_t numActors = Level->Actors.size();
+ 	UPlayerPawn* pawn = UObject::Cast<UPlayerPawn>(CallEvent(LevelInfo->Game(), EventName::Login, {
+@@ -1005,12 +1047,14 @@ void Engine::LoginPlayer()
+ 
+ 	CallEvent(pawn, EventName::TravelPreAccept);
+ 
++	// HP2 possesses the Harry placed in the map rather than spawning one, and still expects its travel
++	// properties (CurrentGameState, inventory) to carry over.
++	bool acceptsTravel = actorActuallySpawned || LaunchInfo.IsHarryPotter2();
++
+ 	Array<UObject*> acceptedObjects;
+-	if (actorActuallySpawned && ClientTravelInfo.TravelType == ETravelType::TRAVEL_Relative)
++	if (acceptsTravel && ClientTravelInfo.TravelType == ETravelType::TRAVEL_Relative)
+ 	{
+-		std::string playerName = url.GetOption("Name");
+-		if (playerName.empty())
+-			playerName = packages->GetIniValue("system", "URL", "Name");
++		std::string playerName = GetTravelPlayerName(url);
+ 
+ 		auto it = travelInfo.find(playerName);
+ 		if (!playerName.empty() && it != travelInfo.end())
+@@ -1029,19 +1073,366 @@ void Engine::LoginPlayer()
+ 	}
+ 
+ 	for (UObject* object : acceptedObjects)
+-		CallEvent(object, EventName::TravelPreAccept);
++		if (object != pawn)
++			CallEvent(object, EventName::TravelPreAccept);
+ 
+ 	CallEvent(LevelInfo->Game(), EventName::AcceptInventory, { ExpressionValue::ObjectValue(pawn) });
+ 
+ 	for (UObject* object : acceptedObjects)
+-		CallEvent(object, EventName::TravelPostAccept);
++		if (object != pawn)
++			CallEvent(object, EventName::TravelPostAccept);
+ 
+ 	CallEvent(pawn, EventName::TravelPostAccept);
+ 	CallEvent(LevelInfo->Game(), EventName::PostLogin, { ExpressionValue::ObjectValue(pawn) });
+ 
++	if (LaunchInfo.IsHarryPotter2())
++		ScreenActorsByGameState(pawn);
++
++	if (const char* findProp = getenv("UE1PAD_FIND_PROP"))
++	{
++		auto vecText = [](const vec3& v) { return std::to_string((int)v.x) + "," + std::to_string((int)v.y) + "," + std::to_string((int)v.z); };
++		for (UActor* actor : Level->Actors)
++		{
++			if (!actor || !actor->HasProperty(findProp))
++				continue;
++			UProperty* prop = actor->GetMemberProperty(findProp);
++			std::string value = prop->PrintValue(actor->PropertyData.Ptr(prop));
++			if (value != "0" && value != "None" && value != "False" && value != "0.000000")
++				LogMessage("FindProp " + actor->Name.ToString() + " (" + UObject::GetUClassName(actor).ToString() + ") " + findProp + "=" + value + " at " + vecText(actor->Location()));
++		}
++	}
++
++	if (const char* dumpActor = getenv("UE1PAD_DUMP_ACTOR"))
++	{
++		for (UActor* actor : Level->Actors)
++		{
++			if (!actor || actor->Name.ToString().find(dumpActor) == std::string::npos)
++				continue;
++			LogMessage("Properties of " + actor->Name.ToString() + " (" + UObject::GetUClassName(actor).ToString() + "):");
++			for (UProperty* prop : actor->GetAllProperties())
++			{
++				uint8_t* data = (uint8_t*)actor->PropertyData.Ptr(prop);
++				for (int i = 0; i < prop->ArrayDimension; i++)
++					LogMessage("  " + prop->Name.ToString() + (prop->ArrayDimension > 1 ? "[" + std::to_string(i) + "]" : std::string()) + " = " + prop->PrintValue(data + i * prop->ElementPitch()));
++			}
++		}
++	}
++
++	if (const char* surfTex = getenv("UE1PAD_TRACE_SURFACES"))
++	{
++		auto& surfaces = Level->Model->Surfaces;
++		std::vector<vec3> matched;
++		for (const BspSurface& surf : surfaces)
++			if (surf.Material && surf.Material->Name.ToString().find(surfTex) != std::string::npos)
++				matched.push_back(Level->Model->Points[surf.pBase]);
++		for (size_t i = 0; i < surfaces.size(); i++)
++		{
++			const BspSurface& surf = surfaces[i];
++			vec3 base = Level->Model->Points[surf.pBase];
++			bool near = false;
++			for (const vec3& m : matched)
++				near = near || length(base - m) < 2000.0f;
++			if (!near)
++				continue;
++			vec3 n = Level->Model->Vectors[surf.vNormal];
++			LogMessage("surface " + std::to_string(i) + " " + (surf.Material ? surf.Material->Name.ToString() : std::string("none")) +
++				" polyflags=" + std::to_string(surf.PolyFlags) +
++				" texflags=" + std::to_string(surf.Material ? surf.Material->PolyFlags() : 0) +
++				" masked=" + std::to_string(surf.Material && surf.Material->bMasked()) +
++				" base=" + std::to_string(base.x) + "," + std::to_string(base.y) + "," + std::to_string(base.z) +
++				" normal=" + std::to_string(n.x) + "," + std::to_string(n.y) + "," + std::to_string(n.z) +
++				" brush=" + (surf.BrushActor ? surf.BrushActor->Name.ToString() : std::string("-")));
++		}
++	}
++
+ 	render->OnMapLoaded();
+ }
+ 
++// HP2's SavePActors console command: before leaving a level, characters with bPersistent set record their
++// state (HPawn's Persistent* properties) so they resume it when the level is entered again.
++static const char* persistentActorProperties[] = { "Location", "Rotation", "PersistentState", "PersistentLeadingActor", "PersistentNavPName" };
++
++void Engine::SavePersistentActors()
++{
++	auto& saved = persistentActors[LevelPackage->GetPackageName().ToString()];
++	for (UActor* actor : Level->Actors)
++	{
++		if (!actor || !actor->HasProperty("bPersistent") || !actor->GetBool("bPersistent"))
++			continue;
++		auto& props = saved[actor->Name.ToString()];
++		for (const char* name : persistentActorProperties)
++		{
++			if (actor->HasProperty(name))
++				props[name] = actor->GetPropertyAsString(name);
++		}
++	}
++}
++
++void Engine::RestorePersistentActors()
++{
++	auto level = persistentActors.find(LevelPackage->GetPackageName().ToString());
++	if (level == persistentActors.end())
++		return;
++	for (UActor* actor : Level->Actors)
++	{
++		if (!actor)
++			continue;
++		auto saved = level->second.find(actor->Name.ToString());
++		if (saved == level->second.end())
++			continue;
++		for (const auto& [name, value] : saved->second)
++			actor->SetPropertyFromString(name, value);
++	}
++}
++
++// Reimplements HP2's native ULevelBase::ScreenActorsByGameState. UnrealEd groups named GSTATExxx mark the
++// game states an actor belongs to. Actors in no game-state group are always present; others only when one
++// of their groups is the player's CurrentGameState (and it is not listed in ExcludeGameStates).
++// HP2 maps contain a placed Harry that cutscenes refer to (CutName "Harry"). The retail engine possesses it
++// instead of spawning a second one. GameInfo.Login already reuses an unoccupied player pawn whose
++// replication name differs from the default, so give placed pawns of the login class such a name.
++void Engine::PrepareHarryPotter2PlacedPlayer(UClass* pawnClass)
++{
++	for (UActor* actor : Level->Actors)
++	{
++		auto placed = UObject::TryCast<UPlayerPawn>(actor);
++		if (!placed || placed->Player() || (pawnClass && !placed->IsA(pawnClass->Name)))
++			continue;
++
++		placed->bIsPlayer() = true;
++		if (UPlayerReplicationInfo* pri = placed->PlayerReplicationInfo())
++		{
++			pri->PlayerName() = "Harry";
++			LogMessage("Reusing placed player pawn " + placed->Name.ToString());
++		}
++		else
++		{
++			LogMessage("Placed player pawn " + placed->Name.ToString() + " has no replication info; a new player will be spawned");
++		}
++		return;
++	}
++}
++
++// HP2's renderer calls Shadow.Update(None) on the decal shadow of every actor it draws; the
++// script then sizes the shadow from the owner's extent and projects it straight down.
++void Engine::UpdateActorShadows()
++{
++	static UProperty* shadowProp = nullptr;
++	if (!shadowProp)
++	{
++		for (UProperty* p : LevelInfo->PropertyData.Class->Properties)
++		{
++			if (p->Name == NameString("Shadow"))
++				shadowProp = p;
++		}
++		if (!shadowProp)
++			return;
++	}
++
++	for (size_t i = 0; i < Level->Actors.size(); i++)
++	{
++		UActor* actor = Level->Actors[i];
++		if (!actor || actor->bHidden() || actor->bDeleteMe())
++			continue;
++		UObject* shadow = *static_cast<UObject**>(actor->PropertyData.Ptr(shadowProp));
++		if (shadow && !static_cast<UActor*>(shadow)->bDeleteMe())
++			CallEvent(shadow, "Update", { ExpressionValue::ObjectValue(nullptr) });
++	}
++}
++
++static std::string ToLowerAscii(std::string text);
++
++// UE1PAD_STATE_TRACE=<file> records actor state every frame in the format written by the
++// reference launcher (tools/reflaunch), so tools/statediff.py can compare the port with the
++// original engine. UE1PAD_STATE_TRACE_PROPS and UE1PAD_STATE_TRACE_FILTER match its
++// REFLAUNCH_TRACE_PROPS and REFLAUNCH_TRACE_FILTER.
++void Engine::TraceState()
++{
++	struct Recorded { std::string path; size_t hash = 0; uint64_t seenFrame = 0; };
++	static std::ofstream out;
++	static std::vector<std::string> propNames;
++	static std::vector<std::string> filters;
++	static std::unordered_map<UActor*, Recorded> recorded;
++	static uint64_t frame = 0;
++
++	if (!out.is_open())
++	{
++		out.open(getenv("UE1PAD_STATE_TRACE"), std::ios::binary);
++		const char* props = getenv("UE1PAD_STATE_TRACE_PROPS");
++		std::stringstream list(props ? props : "Location,Rotation,Physics,AnimSequence,AnimFrame,AnimRate,TweenRate,bHidden,DrawType,Mesh,DrawScale,Base,Owner,Velocity");
++		for (std::string name; std::getline(list, name, ',');)
++			propNames.push_back(name.substr(name.find('.') == std::string::npos ? 0 : name.find('.') + 1));
++		if (const char* filter = getenv("UE1PAD_STATE_TRACE_FILTER"))
++		{
++			std::stringstream f(filter);
++			for (std::string item; std::getline(f, item, ',');)
++				filters.push_back(ToLowerAscii(item));
++		}
++	}
++
++	std::string mapName = LevelInfo->URL.Map;
++	if (size_t dot = mapName.find('.'); dot != std::string::npos)
++		mapName.resize(dot);
++
++	std::string frameText;
++	frame++;
++	for (UActor* actor : Level->Actors)
++	{
++		if (!actor || actor->bDeleteMe())
++			continue;
++		std::string path = mapName + "." + actor->Name.ToString();
++		Recorded& rec = recorded[actor];
++		if (!rec.path.empty() && rec.path != path)
++		{
++			frameText += "-" + rec.path + "\n";
++			rec.hash = 0;
++		}
++		rec.path = path;
++		rec.seenFrame = frame;
++		if (rec.hash && actor->bStatic())
++			continue;
++
++		std::string className = UObject::GetUClassName(actor).ToString();
++		if (!filters.empty())
++		{
++			std::string lowerPath = ToLowerAscii(path), lowerClass = ToLowerAscii(className);
++			bool match = false;
++			for (const std::string& f : filters)
++				match = match || lowerPath.find(f) != std::string::npos || lowerClass == f;
++			if (!match)
++			{
++				rec.hash = 1;
++				continue;
++			}
++		}
++
++		std::string line = path + "\t" + className + "\t" + actor->GetStateName().ToString();
++		for (const std::string& name : propNames)
++		{
++			UProperty* prop = nullptr;
++			for (UProperty* p : actor->PropertyData.Class->Properties)
++			{
++				if (p->Name == NameString(name))
++				{
++					prop = p;
++					break;
++				}
++			}
++			if (prop)
++				line += "\t" + name + "=" + prop->PrintValue(actor->PropertyData.Ptr(prop));
++		}
++		size_t hash = std::hash<std::string>()(line) | 2;
++		if (hash != rec.hash)
++		{
++			rec.hash = hash;
++			frameText += line + "\n";
++		}
++	}
++
++	for (auto it = recorded.begin(); it != recorded.end();)
++	{
++		if (it->second.seenFrame != frame)
++		{
++			frameText += "-" + it->second.path + "\n";
++			it = recorded.erase(it);
++		}
++		else
++		{
++			++it;
++		}
++	}
++
++	if (!frameText.empty())
++	{
++		out << "@" << frame - 1 << "\t" << mapName << "\t" << LevelInfo->TimeSeconds() << "\n" << frameText;
++		out.flush();
++	}
++}
++
++void Engine::TraceView(float elapsed)
++{
++	static float sinceLast = 1.0f;
++	sinceLast += elapsed;
++	if (sinceLast < 1.0f)
++		return;
++	sinceLast = 0.0f;
++
++	auto vecText = [](const vec3& v) { return std::to_string((int)v.x) + "," + std::to_string((int)v.y) + "," + std::to_string((int)v.z); };
++	std::string text = "view: actor=" + (CameraActor ? CameraActor->Name.ToString() : std::string("none")) + " loc=" + vecText(CameraLocation) +
++		" rot=" + std::to_string(CameraRotation.Pitch) + "," + std::to_string(CameraRotation.Yaw) + "," + std::to_string(CameraRotation.Roll);
++	for (UActor* actor : Level->Actors)
++	{
++		if (actor && UObject::GetUClassName(actor) == "BaseCam")
++			text += " | " + actor->Name.ToString() + "@" + vecText(actor->Location());
++	}
++	if (const char* meshFilter = getenv("UE1PAD_TRACE_MESH"))
++	{
++		for (UActor* actor : Level->Actors)
++		{
++			if (actor && actor->Mesh() && actor->Mesh()->Name.ToString().find(meshFilter) != std::string::npos)
++				text += " | " + UObject::GetUClassName(actor).ToString() + ":" + actor->Name.ToString() + " mesh=" + actor->Mesh()->Name.ToString() + " anim=" + actor->AnimSequence().ToString() + " frame=" + std::to_string(actor->AnimFrame()) + " rate=" + std::to_string(actor->AnimRate()) + "@" + vecText(actor->Location()) +
++					(actor->bHidden() ? " hidden" : "") + " state=" + actor->GetStateName().ToString() + " owner=" + (actor->Owner() ? actor->Owner()->Name.ToString() : std::string("none"));
++		}
++	}
++	if (viewport->Actor())
++	{
++		UActor* p = viewport->Actor();
++		text += " | player loc=" + vecText(p->Location()) + " colH=" + std::to_string(p->CollisionHeight()) + " prepivot=" + vecText(p->PrePivot()) +
++			" physics=" + std::to_string((int)p->Physics()) + " anim=" + p->AnimSequence().ToString() +
++			" rotateToDesired=" + std::to_string((bool)p->bRotateToDesired()) + " rate=" + std::to_string(p->RotationRate().Yaw) +
++			" rot=" + std::to_string(p->Rotation().Yaw) + " desired=" + std::to_string(p->DesiredRotation().Yaw) + " state=" + p->GetStateName().ToString();
++		if (auto pawn = UObject::TryCast<UPawn>(p); pawn && pawn->Weapon())
++		{
++			UWeapon* w = pawn->Weapon();
++			text += " weapon=" + w->Name.ToString() + " mesh=" + (w->Mesh() ? w->Mesh()->Name.ToString() : std::string("none")) +
++				" 3rd=" + (w->ThirdPersonMesh() ? w->ThirdPersonMesh()->Name.ToString() : std::string("none")) +
++				" drawtype=" + std::to_string((int)w->DrawType()) + " hidden=" + std::to_string((bool)w->bHidden()) + " at " + vecText(w->Location()) +
++				" physics=" + std::to_string((int)w->Physics()) + " weaponloc=" + (pawn->HasProperty("WeaponLoc") ? vecText(pawn->GetVector("WeaponLoc")) : std::string("-"));
++		}
++	}
++	LogMessage(text);
++}
++
++void Engine::ScreenActorsByGameState(UPlayerPawn* player)
++{
++	auto lower = [](std::string v) { for (char& c : v) c = (char)std::tolower((unsigned char)c); return v; };
++
++	std::string current = lower(player->GetString("CurrentGameState"));
++	if (current.empty())
++		current = "gstate000";
++
++	for (UActor* actor : Level->Actors)
++	{
++		if (!actor)
++			continue;
++
++		bool hasGameStateGroup = false;
++		bool inCurrent = false;
++		std::stringstream groups(lower(actor->Group().ToString()));
++		std::string group;
++		while (std::getline(groups, group, ','))
++		{
++			if (group.rfind("gstate", 0) == 0)
++			{
++				hasGameStateGroup = true;
++				inCurrent = inCurrent || group == current;
++			}
++		}
++
++		bool inGameState = !hasGameStateGroup || inCurrent;
++		if (inGameState && lower(actor->GetString("ExcludeGameStates")).find(current) != std::string::npos)
++			inGameState = false;
++
++		actor->SetBool("bInCurrentGameState", inGameState);
++	}
++
++	for (UActor* actor : Level->Actors)
++	{
++		if (actor)
++			CallEvent(actor, NameString("OnResolveGameState"));
++	}
++}
++
+ UZoneInfo* Engine::GetZoneActor(int zoneIndex)
+ {
+ 	if (auto zone = UObject::TryCast<UZoneInfo>(Level->Model->Zones[zoneIndex].ZoneActor))
+@@ -1071,6 +1462,11 @@ float Engine::CalcTimeElapsed()
+ 
+ 	uint64_t deltaTime = currentTime - lastTime;
+ 	lastTime = currentTime;
++
++	static const float fixedStep = getenv("UE1PAD_FIXEDSTEP") ? (float)std::atof(getenv("UE1PAD_FIXEDSTEP")) : 0.0f;
++	if (fixedStep > 0.0f)
++		return fixedStep;
++
+ 	return clamp(deltaTime / 1'000'000.0f, 0.0f, 1.0f);
+ }
+ 
+@@ -1134,6 +1530,49 @@ std::string Engine::ConsoleCommand(UObject* context, const std::string& commandl
+ 	{
+ 		quit = true;
+ 	}
++	else if (LaunchInfo.IsHarryPotter2() && (command == "mutesounds" || command == "unmutesounds"))
++	{
++		// HP2 mutes sound effects while a skipped cutscene fast-forwards.
++		bool mute = command == "mutesounds";
++		if (audiodev && mute != soundsMuted)
++		{
++			if (mute)
++				mutedSoundVolume = audiodev->GetSoundVolume();
++			audiodev->SetInstantSoundVolume(mute ? 0 : mutedSoundVolume);
++			soundsMuted = mute;
++		}
++	}
++	else if (LaunchInfo.IsHarryPotter2() && command == "setvolumes")
++	{
++		for (size_t i = 1; i < args.size(); i++)
++		{
++			size_t eq = args[i].find('=');
++			if (eq == std::string::npos || !audiodev)
++				continue;
++			std::string channel = args[i].substr(0, eq);
++			for (char& c : channel) c = std::tolower(c);
++			float fraction = (float)std::atof(args[i].c_str() + eq + 1);
++			uint8_t volume = (uint8_t)std::round(std::clamp(fraction, 0.0f, 1.0f) * 255.0f);
++			if (channel == "music")
++				audiodev->SetInstantMusicVolume(volume);
++			else if (channel == "sound" && soundsMuted)
++				mutedSoundVolume = volume;
++			else if (channel == "sound")
++				audiodev->SetInstantSoundVolume(volume);
++		}
++	}
++	else if (LaunchInfo.IsHarryPotter2() && command == "savepactors")
++	{
++		SavePersistentActors();
++	}
++	else if (LaunchInfo.IsHarryPotter2() && command == "isfullscreen")
++	{
++		return window->IsFullscreen() ? "True" : "False";
++	}
++	else if (LaunchInfo.IsHarryPotter2() && command == "mlod")
++	{
++		// Mesh level of detail; meshes are always drawn at full detail.
++	}
+ 	else if (command == "timedemo" && args.size() == 2)
+ 	{
+ 		render->ShowTimedemoStats = args[1] == "1";
+@@ -1475,6 +1914,13 @@ Array<std::string> Engine::GetArgs(const std::string& commandline)
+ 	return args;
+ }
+ 
++static std::string ToLowerAscii(std::string text)
++{
++	for (char& c : text)
++		c = (char)std::tolower((unsigned char)c);
++	return text;
++}
++
+ Array<std::string> Engine::GetSubcommands(const std::string& command)
+ {
+ 	Array<std::string> subcommands;
+@@ -1486,8 +1932,10 @@ Array<std::string> Engine::GetSubcommands(const std::string& command)
+ 			endpos = command.size();
+ 
+ 		std::string subcommand = command.substr(pos, endpos - pos);
+-		if (!subcommand.empty())
+-			subcommands.push_back(subcommand);
++		size_t first = subcommand.find_first_not_of(" \t\r\n");
++		size_t last = subcommand.find_last_not_of(" \t\r\n");
++		if (first != std::string::npos)
++			subcommands.push_back(subcommand.substr(first, last - first + 1));
+ 		pos = endpos + 1;
+ 	}
+ 	return subcommands;
+@@ -1542,13 +1990,60 @@ void Engine::LoadKeybindings()
+ 					std::string aliasCommand = alias.substr(commandStart.size(), pos - commandStart.size());
+ 					std::string aliasName = alias.substr(pos + commandSplit.size(), pos2 - pos - commandSplit.size());
+ 					if (!aliasName.empty() && aliasName != "None")
+-						inputAliases[aliasName] = aliasCommand;
++						inputAliases[ToLowerAscii(aliasName)] = aliasCommand;
+ 				}
+ 			}
+ 		}
+ 	}
+ }
+ 
++// Input buttons are "var input byte" in UE1 (bFire, bAltFire, ...), but some games declare them as bools.
++static void SetInputButton(UObject* actor, const std::string& name, bool pressed)
++{
++	UProperty* prop = actor->GetMemberProperty(name);
++	if (!prop)
++		return;
++	if (auto boolProp = UObject::TryCast<UBoolProperty>(prop))
++		boolProp->SetBool(actor->PropertyData.Ptr(prop), pressed);
++	else if (UObject::TryCast<UByteProperty>(prop))
++		*static_cast<uint8_t*>(actor->PropertyData.Ptr(prop)) = pressed ? 1 : 0;
++}
++
++// UE1PAD_INPUT=frame:Key:press|release,... feeds scripted key events for headless tests.
++static void FeedScriptedInput(Engine* engine)
++{
++	static const char* script = getenv("UE1PAD_INPUT");
++	static int frame = 0;
++	if (!script)
++		return;
++	frame++;
++	std::stringstream events(script);
++	std::string event;
++	while (std::getline(events, event, ','))
++	{
++		size_t a = event.find(':'), b = event.rfind(':');
++		if (a == std::string::npos || a == b || std::atoi(event.c_str()) != frame)
++			continue;
++		std::string keyName = event.substr(a + 1, b - a - 1);
++		std::string action = event.substr(b + 1);
++		if (keyName == "MouseX" || keyName == "MouseY")
++		{
++			engine->InputEvent(keyName == "MouseX" ? IK_MouseX : IK_MouseY, IST_Axis, std::atoi(action.c_str()));
++			continue;
++		}
++		bool press = action == "press";
++		for (int key = 0; key < 256; key++)
++		{
++			if (Engine::keynames[key] && strcasecmp(Engine::keynames[key], keyName.c_str()) == 0)
++			{
++				LogMessage("Scripted input " + keyName + (press ? " press" : " release"));
++				engine->InputEvent((EInputKey)key, press ? IST_Press : IST_Release, 0);
++				break;
++			}
++		}
++	}
++}
++
+ void Engine::UpdateInput(float timeElapsed)
+ {
+ 	if (timeElapsed <= 0.0f)
+@@ -1558,11 +2053,13 @@ void Engine::UpdateInput(float timeElapsed)
+ 	if (tickDebugger)
+ 		tickDebugger();
+ 
++	FeedScriptedInput(this);
++
+ 	if (!viewport->Actor())
+ 		return;
+ 
+ 	for (auto& it : activeInputButtons)
+-		viewport->Actor()->SetBool(it.first, true);
++		SetInputButton(viewport->Actor(), it.first, true);
+ 	for (auto& it : activeInputAxes)
+ 	{
+ 		if (it.first == "aMouseX" || it.first == "aMouseY")
+@@ -1854,7 +2351,7 @@ void Engine::InputEvent(EInputKey key, EInputType type, int delta)
+ 
+ 			for (const std::string& command : GetSubcommands(keybindings[keynames[key]]))
+ 			{
+-				auto it = inputAliases.find(command);
++				auto it = inputAliases.find(ToLowerAscii(command));
+ 				if (it != inputAliases.end())
+ 				{
+ 					InputCommand(it->second, key, delta);
+@@ -1872,7 +2369,7 @@ void Engine::InputEvent(EInputKey key, EInputType type, int delta)
+ 				if (it->second == key)
+ 				{
+ 					if (viewport->Actor())
+-						viewport->Actor()->SetBool(it->first, false);
++						SetInputButton(viewport->Actor(), it->first, false);
+ 					it = activeInputButtons.erase(it);
+ 				}
+ 				else
+diff --git a/SurrealEngine/Engine.h b/SurrealEngine/Engine.h
+index 11b9d977..87972955 100644
+--- a/SurrealEngine/Engine.h
++++ b/SurrealEngine/Engine.h
+@@ -86,6 +86,16 @@ public:
+ 	std::string ConsoleCommand(UObject* context, const std::string& command, BitfieldBool& found);
+ 
+ 	void UpdateInput(float timeElapsed);
++	void ScreenActorsByGameState(UPlayerPawn* player);
++	bool soundsMuted = false;
++	uint8_t mutedSoundVolume = 0;
++	void TraceView(float elapsed);
++	void TraceState();
++	void UpdateActorShadows();
++	void PrepareHarryPotter2PlacedPlayer(UClass* pawnClass);
++	void SavePersistentActors();
++	void RestorePersistentActors();
++	std::map<std::string, std::map<std::string, std::map<std::string, std::string>>> persistentActors;
+ 	void InputCommand(const std::string& command, EInputKey key, int delta);
+ 
+ 	void LockCursor();
+@@ -227,6 +237,7 @@ public:
+ 	bool getDXWindowDebugMode() const { return m_DrawDebugDXWindowHierarchy; }
+ 
+ private:
++	std::string GetTravelPlayerName(const UnrealURL& url);
+ 	std::map<std::string, std::string> CreateTravelInfo(bool transferItems);
+ 
+ 	void LogGamePackageSHA1Sums() const;
+diff --git a/SurrealEngine/GameApp.cpp b/SurrealEngine/GameApp.cpp
+index 3b059e5c..196b994e 100644
+--- a/SurrealEngine/GameApp.cpp
++++ b/SurrealEngine/GameApp.cpp
+@@ -4,6 +4,15 @@
+ #include "Utils/Logger.h"
+ #include "Utils/CommandLine.h"
+ #include "GameApp.h"
++#include "Render/SkeletalPose.h"
++#include "Package/PackageManager.h"
++#include "Packages/Core/UClass.h"
++#include "Packages/Core/UFunction.h"
++#include "Packages/Engine/Resources/Mesh/USkeletalMesh.h"
++#include "Packages/Engine/Resources/Mesh/UAnimation.h"
++#include "VM/Bytecode.h"
++#include "VM/Frame.h"
++#include "VM/Expression.h"
+ #include "GameFolder.h"
+ #include "Engine.h"
+ #include "UI/WidgetResourceData.h"
+@@ -12,6 +21,196 @@
+ #include "Utils/File.h"
+ #include <stdexcept>
+ #include <iostream>
++#include <sstream>
++
++static std::string DescribeStatement(Bytecode* code, size_t index)
++{
++	Expression* statement = code->Statements[index];
++	std::string text = Frame::GetDisassembly(statement);
++	if (auto jump = dynamic_cast<JumpExpression*>(statement))
++		text += " -> [" + std::to_string(code->FindStatementIndex(jump->Offset)) + "]";
++	else if (auto jumpIfNot = dynamic_cast<JumpIfNotExpression*>(statement))
++		text += " else -> [" + std::to_string(code->FindStatementIndex(jumpIfNot->Offset)) + "]";
++	return text;
++}
++
++static void DumpStruct(UStruct* scope, const std::string& prefix)
++{
++	for (UField* child = scope->Children; child; child = child->Next)
++	{
++		if (auto state = UObject::TryCast<UState>(child))
++		{
++			DumpStruct(state, prefix + state->Name.ToString() + ".");
++			if (state->Code)
++			{
++				std::cout << "state " << prefix << state->Name.ToString() << "\n";
++				for (size_t i = 0; i < state->Code->Statements.size(); i++)
++					std::cout << "  [" << i << "] " << DescribeStatement(state->Code.get(), i) << "\n";
++			}
++		}
++		else if (auto func = UObject::TryCast<UFunction>(child))
++		{
++			func->LoadNow();
++			std::cout << "function " << prefix << func->Name.ToString();
++			if (func->NativeFuncIndex)
++				std::cout << " native(" << func->NativeFuncIndex << ")";
++			std::cout << "\n";
++			if (func->Code)
++			{
++				for (size_t i = 0; i < func->Code->Statements.size(); i++)
++					std::cout << "  [" << i << "] " << DescribeStatement(func->Code.get(), i) << "\n";
++			}
++		}
++	}
++}
++
++// UE1PAD_DUMP_CLASS=Package.Class prints every function and state of a class as disassembled statements.
++int GameApp::DumpClass(Engine& engine, const std::string& fullName)
++{
++	size_t dot = fullName.find('.');
++	if (dot == std::string::npos)
++	{
++		std::cerr << "UE1PAD_DUMP_CLASS must be Package.Class\n";
++		return 1;
++	}
++	Package* package = engine.packages->GetPackage(fullName.substr(0, dot));
++	if (fullName.substr(dot + 1) == "*")
++	{
++		for (UClass* cls : package->GetAllObjects<UClass>())
++			DumpClass(engine, package->GetPackageName().ToString() + "." + cls->Name.ToString());
++		return 0;
++	}
++	UClass* cls = package->GetClass(fullName.substr(dot + 1));
++	if (!cls)
++	{
++		std::cerr << "Class not found: " << fullName << "\n";
++		return 1;
++	}
++	cls->LoadNow();
++	std::cout << "class " << fullName << "\n";
++	DumpStruct(cls, "");
++	return 0;
++}
++
++int GameApp::RunDirect()
++{
++	Logger::Get()->SetCallback([](const LogMessageLine& line) { std::cerr << line.Source << ": " << line.Text << std::endl; });
++	GameFolderSelection::UpdateList();
++	if (GameFolderSelection::Games.empty())
++	{
++		std::cerr << "No recognised UE1 game in the given folders\n";
++		return 1;
++	}
++
++	try
++	{
++		Engine engine(GameFolderSelection::GetLaunchInfo(0));
++		if (getenv("UE1PAD_HP2_DEBUG") && engine.LaunchInfo.IsHarryPotter2())
++		{
++			// HP2 gates its own diagnostic logging (cutscene traces etc.) on Version.bDebugEnabled.
++			if (UClass* version = engine.packages->GetPackage("HGame")->GetClass("Version"))
++				version->SetBool("bDebugEnabled", true);
++		}
++		if (const char* loadObjects = getenv("UE1PAD_LOAD_OBJECTS"))
++		{
++			// Comma separated Package.Class.Name entries
++			std::stringstream list(loadObjects);
++			std::string item;
++			while (std::getline(list, item, ','))
++			{
++				size_t a = item.find('.'), b = item.find('.', a + 1);
++				try
++				{
++					UObject* obj = engine.packages->GetPackage(item.substr(0, a))->GetUObject(item.substr(a + 1, b - a - 1), item.substr(b + 1));
++					if (!obj)
++						std::cerr << item << ": not found\n";
++					else
++					{
++						obj->LoadNow();
++						std::cerr << item << ": loaded\n";
++						if (auto mesh = UObject::TryCast<USkeletalMesh>(obj))
++						{
++							vec3 lo(1e9f), hi(-1e9f);
++							for (const vec3& pt : mesh->Points) { lo = vec3(std::min(lo.x, pt.x), std::min(lo.y, pt.y), std::min(lo.z, pt.z)); hi = vec3(std::max(hi.x, pt.x), std::max(hi.y, pt.y), std::max(hi.z, pt.z)); }
++							std::cout << "origin " << mesh->Origin.x << " " << mesh->Origin.y << " " << mesh->Origin.z << " scale " << mesh->Scale.x << " " << mesh->Scale.y << " " << mesh->Scale.z
++								<< " rotorigin " << mesh->RotOrigin.Pitch << " " << mesh->RotOrigin.Yaw << " " << mesh->RotOrigin.Roll
++								<< " pointsZ " << lo.z << ".." << hi.z << " pointsX " << lo.x << ".." << hi.x << "\n";
++							std::cout << "points " << mesh->Points.size() << " localpoints " << mesh->LocalPoints.size() << " weights " << mesh->BoneWeights.size()
++								<< " weightindices " << mesh->BoneWeightIndices.size() << " extwedges " << mesh->ExtWedges.size() << " wedges " << mesh->Wedges.size()
++								<< " faces " << mesh->Faces.size() << " verts " << mesh->Verts.size() << " framverts " << mesh->FrameVerts << " animseqs " << mesh->AnimSeqs.size()
++								<< " materials " << mesh->Materials.size() << " textures " << mesh->Textures.size()
++								<< " defaultanim " << (mesh->DefaultAnimation ? mesh->DefaultAnimation->Name.ToString() : "none") << "\n";
++							for (size_t i = 0; i < 4 && i < mesh->BoneWeightIndices.size(); i++)
++								std::cout << "bwi " << i << " " << mesh->BoneWeightIndices[i].WeightIndex << " " << mesh->BoneWeightIndices[i].Number << " " << mesh->BoneWeightIndices[i].DetailA << " " << mesh->BoneWeightIndices[i].DetailB << "\n";
++							for (size_t i = 0; i < 4 && i < mesh->BoneWeights.size(); i++)
++								std::cout << "bw " << i << " " << mesh->BoneWeights[i].PointIndex << " " << mesh->BoneWeights[i].BoneWeight << "\n";
++							Array<mat4> refBones;
++							SkeletalPose::ComputeReferencePose(mesh, refBones);
++							for (size_t i = 0; i < refBones.size(); i++)
++							{
++								vec3 pos = (mesh->meshToObject * refBones[i] * vec4(0.0f, 0.0f, 0.0f, 1.0f)).xyz();
++								std::cout << "bonepos " << mesh->RefSkeleton[i].Name.ToString() << " " << pos.x << " " << pos.y << " " << pos.z << "\n";
++							}
++							for (size_t i = 0; i < mesh->RefSkeleton.size(); i++)
++							{
++								const RefSkeletonBone& b = mesh->RefSkeleton[i];
++								std::cout << "bone " << i << " " << b.Name.ToString() << " parent " << b.ParentIndex
++									<< " q " << b.Orientation.x << " " << b.Orientation.y << " " << b.Orientation.z << " " << b.Orientation.w
++									<< " p " << b.Position.x << " " << b.Position.y << " " << b.Position.z << "\n";
++							}
++						}
++					}
++				}
++				catch (const std::exception& e)
++				{
++					std::cerr << item << ": " << e.what() << "\n";
++				}
++			}
++			return 0;
++		}
++		if (const char* loadPackage = getenv("UE1PAD_LOAD_PACKAGE"))
++		{
++			Package* package = engine.packages->GetPackage(loadPackage);
++			int failures = 0;
++			for (int i = 1; ; i++)
++			{
++				std::string name;
++				try
++				{
++					if (!package->GetExportEntry(i))
++						break;
++					name = package->GetExportName(i);
++					if (UObject* obj = package->GetUObject(i))
++						obj->LoadNow();
++				}
++				catch (const std::exception& e)
++				{
++					if (name.empty())
++						break;
++					failures++;
++					std::cerr << "Load failed: " << name << ": " << e.what() << "\n";
++				}
++			}
++			std::cerr << "Loaded " << loadPackage << " with " << failures << " failures\n";
++			return 0;
++		}
++		if (const char* dumpClasses = getenv("UE1PAD_DUMP_CLASS"))
++		{
++			std::stringstream list(dumpClasses);
++			std::string name;
++			while (std::getline(list, name, ','))
++				DumpClass(engine, name);
++			return 0;
++		}
++		engine.Run();
++	}
++	catch (const std::exception& e)
++	{
++		std::cerr << "\nExecution could not continue.\n" << e.what() << "\n";
++		return 1;
++	}
++	return 0;
++}
+ 
+ int GameApp::main(Array<std::string> args)
+ {
+@@ -31,6 +230,9 @@ int GameApp::main(Array<std::string> args)
+ 			return 0;
+ 		}
+ 
++		if (commandline->HasArg("-d", "--direct"))
++			return RunDirect();
++
+ 		int selectedGameIndex = LauncherWindow::ExecModal();
+ 		if (selectedGameIndex >= 0)
+ 		{
+diff --git a/SurrealEngine/GameApp.h b/SurrealEngine/GameApp.h
+index 04d2ff49..d82944fb 100644
+--- a/SurrealEngine/GameApp.h
++++ b/SurrealEngine/GameApp.h
+@@ -1,7 +1,13 @@
+ #pragma once
+ 
++#include <string>
++
+ class GameApp
+ {
+ public:
+ 	int main(Array<std::string> args);
++
++private:
++	int RunDirect();
++	int DumpClass(class Engine& engine, const std::string& fullName);
+ };
+diff --git a/SurrealEngine/GameFolder.h b/SurrealEngine/GameFolder.h
+index 1a03615b..5876b1d4 100644
+--- a/SurrealEngine/GameFolder.h
++++ b/SurrealEngine/GameFolder.h
+@@ -24,6 +24,7 @@ struct GameLaunchInfo
+ 	bool IsRune() const { return gameExecutableName == "Rune"; }
+ 	bool IsHarryPotter1() const { return gameExecutableName == "HP"; }
+ 	bool IsHarryPotter2() const { return gameExecutableName == "Game"; }
++	bool IsHarryPotter() const { return IsHarryPotter1() || IsHarryPotter2(); }
+ 	bool IsNerfArenaBlast() const { return gameExecutableName == "nerf" || gameExecutableName == "Nerf"; }
+ };
+ 
+diff --git a/SurrealEngine/Native/NActor.cpp b/SurrealEngine/Native/NActor.cpp
+index da53c60e..29f912b1 100644
+--- a/SurrealEngine/Native/NActor.cpp
++++ b/SurrealEngine/Native/NActor.cpp
+@@ -142,13 +142,14 @@ void NActor::RegisterFunctions()
+ 		RegisterVMNativeFunc_4("Actor", "PlayBlendAnim", &NActor::PlayBlendAnim, 1010);
+ 		RegisterVMNativeFunc_3("Actor", "TweenBlendAnim", &NActor::TweenBlendAnim, 1012);
+ 	}
+-	if (engine->LaunchInfo.IsHarryPotter1())
++	if (engine->LaunchInfo.IsHarryPotter())
+ 	{
+ 		RegisterVMNativeFunc_5("Actor", "PlayAnim", &NActor::PlayAnim_HP, 259);
+ 		RegisterVMNativeFunc_6("Actor", "LoopAnim", &NActor::LoopAnim_HP, 260);
+ 		RegisterVMNativeFunc_2("Actor", "GetWorldCollisionBox", &NActor::GetWorldCollisionBox, 286);
+ 		RegisterVMNativeFunc_1("Actor", "GetRenderExtent", &NActor::GetRenderExtent, 274);
+-		RegisterVMNativeFunc_5("Actor", "CreateAnimChannel", &NActor::CreateAnimChannel, 265);
++		if (engine->LaunchInfo.IsHarryPotter1())
++			RegisterVMNativeFunc_5("Actor", "CreateAnimChannel", &NActor::CreateAnimChannel, 265);
+ 		RegisterVMNativeFunc_2("Actor", "BoneNumber", &NActor::BoneNumber, 268);
+ 		RegisterVMNativeFunc_2("Actor", "BoneName", &NActor::BoneName, 269);
+ 		RegisterVMNativeFunc_2("Actor", "BonePos", &NActor::BonePos, 257);
+@@ -1121,6 +1122,9 @@ void NActor::IsOSVer2kOrXP(UObject* Self, BitfieldBool& ReturnValue)
+ void NActor::StopSound_HP(UObject* Self, std::optional<UObject*> Sound, std::optional<uint8_t> Slot)
+ {
+ 	UActor* SelfActor = UObject::Cast<UActor>(Self);
+-	LogUnimplemented("Actor.StopSound");
+-	// engine->audiodev->StopSound(SelfActor, Sound, Slot);
++	USound* sound = Sound ? UObject::Cast<USound>(*Sound) : nullptr;
++	std::optional<ESoundSlot> slot;
++	if (Slot)
++		slot = (ESoundSlot)*Slot;
++	engine->audiodev->StopActorSounds(SelfActor, sound, slot);
+ }
+diff --git a/SurrealEngine/Native/NObject.cpp b/SurrealEngine/Native/NObject.cpp
+index f4237532..f9affe31 100644
+--- a/SurrealEngine/Native/NObject.cpp
++++ b/SurrealEngine/Native/NObject.cpp
+@@ -303,8 +303,9 @@ void NObject::RegisterFunctions()
+ 		RegisterVMNativeFunc_3("Object", "At_StrStr", &NObject::At_StrStr, 168);
+ 	}
+ 
+-	if (engine->LaunchInfo.IsHarryPotter1())
++	if (engine->LaunchInfo.IsHarryPotter())
+ 	{
++		RegisterVMNativeFunc_3("Object", "Greater_StrStr", &NObject::Greater_StrStr, 116);
+ 		RegisterVMNativeFunc_1("Object", "GetLanguage", &NObject::GetLanguage, 0);
+ 	}
+ 
+@@ -665,6 +666,31 @@ void NObject::Dot_QuatQuat_U227(quaternion& A, quaternion& B, float& ReturnValue
+ 	ReturnValue = dot(vec3{A.x, A.y, A.z}, vec3{B.x, B.y, B.z});
+ }
+ 
++// Resolves "Package.Name" and "Package.Group.Name" object paths.
++static UObject* LoadObjectByPath(const std::string& path, const NameString& className)
++{
++	size_t firstDot = path.find('.');
++	size_t lastDot = path.rfind('.');
++	std::string packageName = path.substr(0, firstDot);
++	std::string objectName = path.substr(lastDot + 1);
++	std::string group = lastDot > firstDot ? path.substr(firstDot + 1, lastDot - firstDot - 1) : std::string();
++
++	try
++	{
++		Package* package = engine->packages->GetPackage(packageName);
++		UObject* obj = nullptr;
++		if (!group.empty())
++			obj = package->GetUObject(className, objectName, group, false);
++		if (!obj)
++			obj = package->GetUObject(className, objectName);
++		return obj;
++	}
++	catch (...)
++	{
++		return nullptr;
++	}
++}
++
+ void NObject::DynamicLoadObject(const std::string& ObjectName, UObject* ObjectClass, std::optional<bool> MayFail, UObject*& ReturnValue)
+ {
+ 	ReturnValue = nullptr;
+@@ -674,16 +700,7 @@ void NObject::DynamicLoadObject(const std::string& ObjectName, UObject* ObjectCl
+ 		auto dotpos = ObjectName.find('.');
+ 		if (dotpos != 0 && dotpos != std::string::npos)
+ 		{
+-			std::string packageName = ObjectName.substr(0, dotpos);
+-			std::string objectName = ObjectName.substr(dotpos + 1);
+-
+-			try
+-			{
+-				ReturnValue = engine->packages->GetPackage(packageName)->GetUObject(ObjectClass->Name, objectName);
+-			}
+-			catch (...)
+-			{
+-			}
++			ReturnValue = LoadObjectByPath(ObjectName, ObjectClass->Name);
+ 		}
+ 	}
+ 
+@@ -702,16 +719,7 @@ void NObject::DynamicLoadObject_219(const std::string& ObjectName, UObject* Obje
+ 		auto dotpos = ObjectName.find('.');
+ 		if (dotpos != 0 && dotpos != std::string::npos)
+ 		{
+-			std::string packageName = ObjectName.substr(0, dotpos);
+-			std::string objectName = ObjectName.substr(dotpos + 1);
+-
+-			try
+-			{
+-				ReturnValue = engine->packages->GetPackage(packageName)->GetUObject(ObjectClass->Name, objectName);
+-			}
+-			catch (...)
+-			{
+-			}
++			ReturnValue = LoadObjectByPath(ObjectName, ObjectClass->Name);
+ 		}
+ 	}
+ 
+@@ -758,7 +766,7 @@ void NObject::EqualEqual_RotatorRotator(const Rotator& A, const Rotator& B, Bitf
+ 
+ void NObject::EqualEqual_StrStr(const std::string& A, const std::string& B, BitfieldBool& ReturnValue)
+ {
+-	ReturnValue = (A == B);
++	ReturnValue = EqualsIgnoreCase(A, B); // UE1 string == is case-insensitive (appStricmp)
+ }
+ 
+ void NObject::EqualEqual_VectorVector(const vec3& A, const vec3& B, BitfieldBool& ReturnValue)
+@@ -1291,7 +1299,7 @@ void NObject::NotEqual_RotatorRotator(const Rotator& A, const Rotator& B, Bitfie
+ 
+ void NObject::NotEqual_StrStr(const std::string& A, const std::string& B, BitfieldBool& ReturnValue)
+ {
+-	ReturnValue = A != B;
++	ReturnValue = !EqualsIgnoreCase(A, B);
+ }
+ 
+ void NObject::NotEqual_VectorVector(const vec3& A, const vec3& B, BitfieldBool& ReturnValue)
+diff --git a/SurrealEngine/Native/NPawn.cpp b/SurrealEngine/Native/NPawn.cpp
+index 62f26ede..d33e13f6 100644
+--- a/SurrealEngine/Native/NPawn.cpp
++++ b/SurrealEngine/Native/NPawn.cpp
+@@ -73,6 +73,11 @@ void NPawn::RegisterFunctions()
+ void NPawn::AddPawn(UObject* Self)
+ {
+ 	UPawn* SelfPawn = UObject::Cast<UPawn>(Self);
++	for (UPawn* cur = SelfPawn->Level()->PawnList(); cur != nullptr; cur = cur->nextPawn())
++	{
++		if (cur == SelfPawn)
++			return;
++	}
+ 	SelfPawn->nextPawn() = SelfPawn->Level()->PawnList();
+ 	SelfPawn->Level()->PawnList() = SelfPawn;
+ }
+diff --git a/SurrealEngine/Package/ObjectStream.h b/SurrealEngine/Package/ObjectStream.h
+index 1c5144c4..4ce5dfc7 100644
+--- a/SurrealEngine/Package/ObjectStream.h
++++ b/SurrealEngine/Package/ObjectStream.h
+@@ -28,6 +28,7 @@ public:
+ 	}
+ 
+ 	bool IsEmptyStream() const { return size == 0; }
++	size_t Remaining() const { return size - pos; }
+ 
+ 	int8_t ReadInt8() { int8_t t; ReadBytes(&t, 1); return t; }
+ 	int16_t ReadInt16() { int16_t t; ReadBytes(&t, 2); return t; }
+diff --git a/SurrealEngine/Package/PackageManager.cpp b/SurrealEngine/Package/PackageManager.cpp
+index 333a3135..c9d28302 100644
+--- a/SurrealEngine/Package/PackageManager.cpp
++++ b/SurrealEngine/Package/PackageManager.cpp
+@@ -246,6 +246,7 @@
+ #include "Packages/UPak/UPathNodeIterator.h"
+ #include "Packages/UPak/UPawnPathNodeIterator.h"
+ #include "Native/NActor.h"
++#include "Native/NHarryPotter2.h"
+ #include "Native/N227Emitter.h"
+ #include "Native/N227Projector.h"
+ #include "Native/NCanvas.h"
+@@ -314,6 +315,7 @@ PackageManager::PackageManager(const GameLaunchInfo& launchInfo) : launchInfo(la
+ {
+ 	gameRootFolderPath = fs::path(launchInfo.gameRootFolder);
+ 	gameSystemFolderPath = gameRootFolderPath / "System";
++	CreateIniFilesFromDefaults();
+ 
+ 	RegisterNativeClasses();
+ 	CreateTransientPackage();
+@@ -358,6 +360,13 @@ Package* PackageManager::GetPackage(const NameString& name)
+ 	return package.get();
+ }
+ 
++Package* PackageManager::FindPackage(const NameString& name)
++{
++	if (!packages[name] && packageFilenames.find(name) == packageFilenames.end())
++		return nullptr;
++	return GetPackage(name);
++}
++
+ Package* PackageManager::LoadMap(const std::string& path)
+ {
+ 	const auto mapPath = convert_path_separators(path);
+@@ -718,6 +727,24 @@ std::unique_ptr<IniFile>& PackageManager::LoadIniFile(NameString iniName)
+ 	return ini;
+ }
+ 
++// Like the original engine on first launch: create <Game>.ini from Default.ini and User.ini from
++// DefUser.ini when they do not exist yet (retail installs such as HP2's ship only the defaults).
++void PackageManager::CreateIniFilesFromDefaults()
++{
++	auto copyIfMissing = [&](const std::string& target, const std::string& source)
++	{
++		std::error_code ec;
++		fs::path targetPath = gameSystemFolderPath / target;
++		fs::path sourcePath = gameSystemFolderPath / source;
++		if (!fs::exists(targetPath, ec) && fs::exists(sourcePath, ec))
++			fs::copy_file(sourcePath, targetPath, ec);
++	};
++
++	if (!IsKlingonHonorGuard() && !IsCliveBarkersUndying())
++		copyIfMissing(launchInfo.gameExecutableName + ".ini", "Default.ini");
++	copyIfMissing("User.ini", "DefUser.ini");
++}
++
+ std::unique_ptr<IniFile>& PackageManager::LoadUserIniFile()
+ {
+ 	if (IsKlingonHonorGuard())
+@@ -976,6 +1003,50 @@ Array<IntObject>& PackageManager::GetIntObjects(const NameString& metaclass)
+ 	return IntObjects["int"][NameString(metaclass.ToString().substr(pos + 1))];
+ }
+ 
++// Resolves a relative path that may use '\\' separators and differ in case from the files on disk
++// (Windows games on case-sensitive file systems). Returns an empty path when nothing matches.
++static fs::path ResolvePathIgnoringCase(const fs::path& base, const std::string& relative)
++{
++	fs::path current = base;
++	std::string component;
++	auto lower = [](std::string v) { for (char& c : v) c = (char)std::tolower((unsigned char)c); return v; };
++	auto step = [&](const std::string& name) -> bool
++	{
++		if (name.empty())
++			return true;
++		if (fs::exists(current / name))
++		{
++			current /= name;
++			return true;
++		}
++		std::error_code ec;
++		std::string wanted = lower(name);
++		for (const auto& entry : fs::directory_iterator(current, ec))
++		{
++			if (lower(entry.path().filename().string()) == wanted)
++			{
++				current = entry.path();
++				return true;
++			}
++		}
++		return false;
++	};
++	for (char c : relative)
++	{
++		if (c == '\\' || c == '/')
++		{
++			if (!step(component))
++				return {};
++			component.clear();
++		}
++		else
++		{
++			component += c;
++		}
++	}
++	return step(component) ? current : fs::path();
++}
++
+ std::string PackageManager::Localize(NameString packageName, const NameString& sectionName, const NameString& keyName, const int index)
+ {
+ 	if (packageName == "Engine" && keyName == "ClassCaption")
+@@ -1011,12 +1082,16 @@ std::string PackageManager::Localize(NameString packageName, const NameString& s
+ 
+ 			if (!intFile)
+ 			{
+-				// Check the System path
+-				if (fs::exists(gameSystemFolderPath / localizedFileName) && !fs::is_directory(gameSystemFolderPath / localizedFileName))
+-					intFile = std::make_shared<IniFile>((gameSystemFolderPath / localizedFileName).string());
++				// Check the System path. Package names may carry a Windows subfolder (HP2: "Cutscenes\Name").
++				fs::path localized = ResolvePathIgnoringCase(gameSystemFolderPath, localizedFileName.string());
++				if (!localized.empty() && !fs::is_directory(localized))
++					intFile = std::make_shared<IniFile>(localized.string());
+ 				else
++				{
+ 					// Try the global localization
+-					intFile = std::make_shared<IniFile>((gameSystemFolderPath / intFileName).string());
++					fs::path global = ResolvePathIgnoringCase(gameSystemFolderPath, intFileName.string());
++					intFile = std::make_shared<IniFile>((global.empty() ? gameSystemFolderPath / intFileName : global).string());
++				}
+ 			}
+ 		}
+ 		catch (...)
+@@ -1025,7 +1100,12 @@ std::string PackageManager::Localize(NameString packageName, const NameString& s
+ 		}
+ 	}
+ 
+-	std::string value = intFile->GetValue(sectionName, keyName, {}, index);
++	// HP2 scripts detect missing keys by the "<?lang?Package.Section.Key?>" text UE1 returns for
++	// them (CutScene.CreateThreads probes thread_0..19 this way).
++	static const std::string missing = "\x01missing";
++	std::string value = intFile->GetValue(sectionName, keyName, launchInfo.IsHarryPotter2() ? missing : std::string(), index);
++	if (launchInfo.IsHarryPotter2() && value == missing)
++		return "<?" + languageExtension + "?" + packageName.ToString() + "." + sectionName.ToString() + "." + keyName.ToString() + "?>";
+ 	if (!value.empty() && value.front() == '"' && value.back() == '"')
+ 	{
+ 		value.erase(value.begin());
+@@ -1105,6 +1185,8 @@ void PackageManager::RegisterFunctions()
+ 	}
+ 
+ 	NActor::RegisterFunctions();
++	if (IsHarryPotter2())
++		NHarryPotter2::RegisterFunctions();
+ 	NCanvas::RegisterFunctions();
+ 	NCommandlet::RegisterFunctions();
+ 	NConsole::RegisterFunctions();
+diff --git a/SurrealEngine/Package/PackageManager.h b/SurrealEngine/Package/PackageManager.h
+index c5c5543b..f1e1f819 100644
+--- a/SurrealEngine/Package/PackageManager.h
++++ b/SurrealEngine/Package/PackageManager.h
+@@ -41,6 +41,7 @@ public:
+ 	bool IsUnrealTournament() const { return launchInfo.IsUnrealTournament(); }
+ 	bool IsUnrealTournament_469() const { return launchInfo.IsUnrealTournament_469(); }
+ 	bool IsDeusEx() const { return launchInfo.IsDeusEx(); }
++	bool IsHarryPotter2() const { return launchInfo.IsHarryPotter2(); }
+ 	bool IsCliveBarkersUndying() const { return launchInfo.IsCliveBarkersUndying(); }
+ 	bool IsKlingonHonorGuard() const  { return launchInfo.IsKlingonHonorGuard(); }
+ 	bool IsRune() const { return launchInfo.IsRune(); }
+@@ -51,6 +52,8 @@ public:
+ 	fs::path GetCacheFolderPath() const { return gameCacheFolderPath; }
+ 
+ 	Package* GetPackage(const NameString& name);
++	Package* FindPackage(const NameString& name);
++	void CreateIniFilesFromDefaults();
+ 	Array<NameString> GetPackageNames() const;
+ 	Package* GetSaveInfoPackage(const NameString& saveFolderName);
+ 	void RemoveSaveInfoPackage(const NameString& saveFolderName);
+diff --git a/SurrealEngine/Packages/Core/Properties/UStrProperty.cpp b/SurrealEngine/Packages/Core/Properties/UStrProperty.cpp
+index ce5b70fc..a58b536d 100644
+--- a/SurrealEngine/Packages/Core/Properties/UStrProperty.cpp
++++ b/SurrealEngine/Packages/Core/Properties/UStrProperty.cpp
+@@ -45,7 +45,11 @@ void UStrProperty::SaveValue(void* data, PackageStreamWriter* stream)
+ 
+ void UStrProperty::SetValueFromString(void* data, const std::string& valueString)
+ {
+-	*(std::string*)data = valueString;
++	// Like UE1's ImportText, accept the quoted form PrintValue produces.
++	if (valueString.size() >= 2 && valueString.front() == '"' && valueString.back() == '"')
++		*(std::string*)data = valueString.substr(1, valueString.size() - 2);
++	else
++		*(std::string*)data = valueString;
+ }
+ 
+ std::string UStrProperty::PrintValue(const void* data)
+diff --git a/SurrealEngine/Packages/Core/Properties/UStringProperty.cpp b/SurrealEngine/Packages/Core/Properties/UStringProperty.cpp
+index 341dc949..093a8c73 100644
+--- a/SurrealEngine/Packages/Core/Properties/UStringProperty.cpp
++++ b/SurrealEngine/Packages/Core/Properties/UStringProperty.cpp
+@@ -31,7 +31,10 @@ void UStringProperty::SaveValue(void* data, PackageStreamWriter* stream)
+ 
+ void UStringProperty::SetValueFromString(void* data, const std::string& valueString)
+ {
+-	*(std::string*)data = valueString;
++	if (valueString.size() >= 2 && valueString.front() == '"' && valueString.back() == '"')
++		*(std::string*)data = valueString.substr(1, valueString.size() - 2);
++	else
++		*(std::string*)data = valueString;
+ }
+ 
+ std::string UStringProperty::PrintValue(const void* data)
+diff --git a/SurrealEngine/Packages/Core/Properties/UStructProperty.cpp b/SurrealEngine/Packages/Core/Properties/UStructProperty.cpp
+index 2f91f141..ddc44c08 100644
+--- a/SurrealEngine/Packages/Core/Properties/UStructProperty.cpp
++++ b/SurrealEngine/Packages/Core/Properties/UStructProperty.cpp
+@@ -49,8 +49,9 @@ void UStructProperty::LoadStructMemberValue(void* data, ObjectStream* stream)
+ 
+ 	for (UProperty* fieldprop : Struct->Properties)
+ 	{
+-		void* fielddata = (uint8_t*)data + fieldprop->DataOffset.DataOffset;
+-		fieldprop->LoadStructMemberValue(fielddata, stream);
++		uint8_t* fielddata = (uint8_t*)data + fieldprop->DataOffset.DataOffset;
++		for (int i = 0; i < fieldprop->ArrayDimension; i++)
++			fieldprop->LoadStructMemberValue(fielddata + i * fieldprop->ElementPitch(), stream);
+ 	}
+ }
+ 
+@@ -72,8 +73,9 @@ void UStructProperty::SaveStructMemberValue(void* data, PackageStreamWriter* str
+ 
+ 	for (UProperty* fieldprop : Struct->Properties)
+ 	{
+-		void* fielddata = (uint8_t*)data + fieldprop->DataOffset.DataOffset;
+-		fieldprop->SaveStructMemberValue(fielddata, stream);
++		uint8_t* fielddata = (uint8_t*)data + fieldprop->DataOffset.DataOffset;
++		for (int i = 0; i < fieldprop->ArrayDimension; i++)
++			fieldprop->SaveStructMemberValue(fielddata + i * fieldprop->ElementPitch(), stream);
+ 	}
+ }
+ 
+@@ -268,7 +270,7 @@ void UStructProperty::SetValueFromString(void* data, const std::string& valueStr
+ 
+ 				if (it != properties.end())
+ 				{
+-					fieldprop->SetValueFromString(data, it->second);
++					fieldprop->SetValueFromString((uint8_t*)data + fieldprop->DataOffset.DataOffset, it->second);
+ 				}
+ 			}
+ 		}
+diff --git a/SurrealEngine/Packages/Core/UObject.cpp b/SurrealEngine/Packages/Core/UObject.cpp
+index 0d743a7d..841b9684 100644
+--- a/SurrealEngine/Packages/Core/UObject.cpp
++++ b/SurrealEngine/Packages/Core/UObject.cpp
+@@ -32,6 +32,8 @@ void UObject::LoadNow()
+ 		if (!stream->IsEmptyStream())
+ 		{
+ 			Load(stream.get());
++			if (stream->Remaining() != 0 && getenv("UE1PAD_CHECK_SIZES"))
++				LogMessage("Load size mismatch: " + Class->Name.ToString() + " " + Name.ToString() + " left " + std::to_string(stream->Remaining()) + " bytes");
+ 			SetObject("Outer", info->Outer);
+ 		}
+ 		else if (auto s = UObject::TryCast<UStruct>(this))
+@@ -680,6 +682,9 @@ void PropertyDataBlock::Load(ObjectStream* stream)
+ 			header.boolValue = infoBit;
+ 		}
+ 
++		if (getenv("UE1PAD_TRACE_PROPS"))
++			fprintf(stderr, "prop %s.%s type=%d size=%d idx=%d pos=%u\n", Class->Name.ToString().c_str(), name.ToString().c_str(), (int)header.type, (int)header.size, header.arrayIndex, (unsigned)stream->Tell());
++
+ 		UProperty* prop = nullptr;
+ 		for (auto it = Class->Properties.rbegin(); it != Class->Properties.rend(); ++it)
+ 		{
+diff --git a/SurrealEngine/Packages/Core/UStruct.cpp b/SurrealEngine/Packages/Core/UStruct.cpp
+index c6fb1957..63ce230b 100644
+--- a/SurrealEngine/Packages/Core/UStruct.cpp
++++ b/SurrealEngine/Packages/Core/UStruct.cpp
+@@ -43,7 +43,7 @@ void UStruct::Load(ObjectStream* stream)
+ 		if (engine->LaunchInfo.IsUnreal1_227())
+ 			LogMessage("Unexpected bytecode for function " + Name.ToString() + " - expected = " + std::to_string(ScriptSize) + ", got = " + std::to_string(Bytecode.size()));
+ 		else
+-			Exception::Throw("Bytecode load failed");
++			Exception::Throw("Bytecode load failed for " + Name.ToString() + " - expected = " + std::to_string(ScriptSize) + ", got = " + std::to_string(Bytecode.size()));
+ 	}
+ 	uint32_t rawEnd = stream->Tell();
+ 
+@@ -216,7 +216,11 @@ FunctionDebugInfo* UStruct::GetDebugInfo()
+ 	{
+ 		Compiler compiler;
+ 		compiler.add_code(scriptText->Text, scriptText->Name.ToString());
+-		if (compiler.compile())
++		if (scriptText->Text.find("class ") == std::string::npos)
++		{
++			// Stripped source (e.g. HP2's HGame.u): nothing to compile, fall through to empty debug info.
++		}
++		else if (compiler.compile())
+ 		{
+ 			scriptText->DebugInfo = compiler.move_debug_info(0);
+ 			if (!scriptText->DebugInfo)
+@@ -249,7 +253,8 @@ FunctionDebugInfo* UStruct::GetDebugInfo()
+ 	auto it = scriptText->DebugInfo->Functions.find(fullName);
+ 	if (it != scriptText->DebugInfo->Functions.end())
+ 		return &it->second;
+-	LogMessage("Could not find debug info for function: " + fullName.ToString());
++	if (!scriptText->DebugInfo->Functions.empty())
++		LogMessage("Could not find debug info for function: " + fullName.ToString());
+ 	return nullptr;
+ }
+ 
+@@ -291,6 +296,19 @@ static const char* tokennames[256] =
+ };
+ #endif
+ 
++// HP2 inserted one opcode at 0x38, shifting GlobalFunction..FloatToBool (UT99 0x38-0x45)
++// up by one into the unused 0x46 slot. Tokens from 0x47 on are unchanged. Map them back
++// so the VM sees standard tokens.
++static ExprToken RemapHarryPotter2Token(ExprToken token, const NameString& funcName)
++{
++	uint8_t raw = (uint8_t)token;
++	if (raw == 0x38)
++		Exception::Throw("Unknown HP2 bytecode token 0x38 in " + funcName.ToString());
++	if (raw >= 0x39 && raw <= 0x46)
++		return (ExprToken)(raw - 1);
++	return token;
++}
++
+ ExprToken UStruct::ReadToken(ObjectStream* stream, int depth)
+ {
+ 	if (depth == 64)
+@@ -298,6 +316,11 @@ ExprToken UStruct::ReadToken(ObjectStream* stream, int depth)
+ 	depth++;
+ 
+ 	ExprToken token = (ExprToken)stream->ReadUInt8();
++	static const char* traceFunc = getenv("UE1PAD_TRACE_FUNC");
++	if (traceFunc && Name.ToString() == traceFunc)
++		fprintf(stderr, "tok %*s0x%02x @%zu\n", depth * 2, "", (unsigned)token, Bytecode.size());
++	if (engine->LaunchInfo.IsHarryPotter2())
++		token = RemapHarryPotter2Token(token, Name);
+ 	PushUInt8((uint8_t)token);
+ 
+ #ifdef _DEBUG
+@@ -355,7 +378,7 @@ ExprToken UStruct::ReadToken(ObjectStream* stream, int depth)
+ 			ReadToken(stream, depth);
+ 		}
+ 	}
+-	else if (token == ExprToken::DynArrayToInt_HP1 && engine->LaunchInfo.IsHarryPotter1())
++	else if (token == ExprToken::DynArrayToInt_HP1 && engine->LaunchInfo.IsHarryPotter())
+ 	{
+ 		ReadToken(stream, depth);
+ 	}
+diff --git a/SurrealEngine/Packages/Engine/Actors/Pawn/UPlayerPawn.cpp b/SurrealEngine/Packages/Engine/Actors/Pawn/UPlayerPawn.cpp
+index e3c87b45..a35d0226 100644
+--- a/SurrealEngine/Packages/Engine/Actors/Pawn/UPlayerPawn.cpp
++++ b/SurrealEngine/Packages/Engine/Actors/Pawn/UPlayerPawn.cpp
+@@ -53,6 +53,14 @@ void UPlayerPawn::TickRotating(float elapsed)
+ 	if (Physics() == PHYS_Spider)
+ 		return;
+ 
++	// HP2 turns the player pawn through DesiredRotation (cutscene turn-to/walk-to, scripted moves);
++	// during normal play its scripts keep DesiredRotation equal to Rotation.
++	if (engine->LaunchInfo.IsHarryPotter2() && bRotateToDesired())
++	{
++		UPawn::TickRotating(elapsed);
++		return;
++	}
++
+ 	Rotator rot = Rotation();
+ 
+ 	// To do: apply RotationRate().Roll
+diff --git a/SurrealEngine/Packages/Engine/Actors/UActor.cpp b/SurrealEngine/Packages/Engine/Actors/UActor.cpp
+index d7fd1a77..82dfdc39 100644
+--- a/SurrealEngine/Packages/Engine/Actors/UActor.cpp
++++ b/SurrealEngine/Packages/Engine/Actors/UActor.cpp
+@@ -51,7 +51,12 @@ UActor* UActor::Spawn(UClass* SpawnClass, std::optional<UActor*> SpawnOwner, std
+ 	actor->XLevel() = XLevel();
+ 	actor->Level() = Level();
+ 	actor->Tag() = (SpawnTag && !SpawnTag->IsNone()) ? *SpawnTag : SpawnClass->Name;
+-	actor->bTicked() = bTicked(); // To do: should it tick in the same world tick it was spawned in or wait until the next one?
++	// HP2 (and UE1's level tick, which walks the growing actor list) ticks a spawned actor in the
++	// same frame; cutscene TimedCues run one frame long otherwise.
++	if (engine->LaunchInfo.IsHarryPotter2())
++		actor->bTicked() = !XLevel()->IsTickedFlag();
++	else
++		actor->bTicked() = bTicked(); // To do: should it tick in the same world tick it was spawned in or wait until the next one?
+ 	actor->Instigator() = Instigator();
+ 	actor->Brush() = nullptr;
+ 	actor->Location() = location;
+@@ -177,6 +182,8 @@ void UActor::Tick(float elapsed)
+ 	TickAnimation(elapsed);
+ 	if (engine->LaunchInfo.IsDeusEx())
+ 		TickBlendAnimation(elapsed);
++	if (engine->LaunchInfo.IsHarryPotter2() && UObject::TryCast<UPawn>(this))
++		UpdateWeaponBone();
+ 
+ 	if (Role() >= ROLE_SimulatedProxy && IsEventEnabled(EventName::Tick))
+ 	{
+@@ -209,7 +216,7 @@ void UActor::Tick(float elapsed)
+ 	if (TimerRate() > 0.0f) // Role() == ROLE_Authority && RemoteRole() == ROLE_AutonomousProxy
+ 	{
+ 		TimerCounter() += elapsed;
+-		while (TimerRate() > 0.0f && TimerCounter() > TimerRate())
++		while (TimerRate() > 0.0f && TimerCounter() >= TimerRate())
+ 		{
+ 			TimerCounter() -= TimerRate();
+ 			if (!bTimerLoop())
+diff --git a/SurrealEngine/Packages/Engine/Actors/UActor.h b/SurrealEngine/Packages/Engine/Actors/UActor.h
+index e214ff82..a2ba3d70 100644
+--- a/SurrealEngine/Packages/Engine/Actors/UActor.h
++++ b/SurrealEngine/Packages/Engine/Actors/UActor.h
+@@ -426,6 +426,7 @@ public:
+ 	UPawn* PreparePawnMovementTick();
+ 	// Fires the HitWall event with the actor/level that was hit - used by every movement tick function.
+ 	void FireHitWall(const CollisionHit& hit);
++	bool TryLedgeMount(const vec3& wallNormal);
+ 	// Steps onto the ground if able, if not (would be falling) retuns false without moving
+ 	bool TryStepToGround(vec3 stepDownDelta);
+ 
+@@ -442,6 +443,7 @@ public:
+ 	std::pair<bool, vec3> CheckLocation(vec3 location, float radius, float height, bool check);
+ 
+ 	bool SetLocation(const vec3& newLocation);
++	void TickInterpolatingHarryPotter2(float elapsed);
+ 	bool SetRotation(const Rotator& newRotation);
+ 	bool SetCollisionSize(float newRadius, float newHeight);
+ 
+@@ -494,6 +496,30 @@ public:
+ 	int BoneNumber(const NameString& Bone);
+ 	NameString BoneName(int Bone);
+ 	vec3 BonePos(const NameString& Bone);
++	Rotator BoneRot(const NameString& Bone);
++	bool GetBoneToWorld(const NameString& Bone, mat4& boneToWorld);
++	bool GetBoneLocation(int boneIndex, vec3& location, Rotator& rotation);
++	void UpdateWeaponBone();
++	void UpdateAnimChannelsAfterPlay(std::optional<EAnimType> Type);
++
++	// HP2 animation channel: a hidden child actor that plays its owner's animations on one bone subtree.
++	struct AnimChannelState
++	{
++		bool isChannel = false;
++		EAnimType type = EAnimType::AT_Replace;
++		NameString rootBone;
++		bool active = false;
++	} AnimChannel;
++
++	// HP2 skeletal tweening: animations play from frame 0 at once while the renderer blends from the
++	// previous pose over 1/TweenRate seconds, instead of UE1's negative-AnimFrame tween.
++	struct SkeletalTweenState
++	{
++		uint32_t serial = 0;
++		float alpha = 1.0f;
++	} SkeletalTween;
++	bool UsesSkeletalTween();
++	void StartSkeletalTween(float tweenTime);
+ 	UTexture* CreateTextureFromScreenShot(UViewport* vport);
+ 	UTexture* CreateTextureFromBMP(const std::string& name, const std::string& filename);
+ 	bool SaveObjectAsFile(const std::string& dir, UObject* object);
+@@ -699,7 +725,8 @@ public:
+ 	int& NetTag() { return Value<int>(PropOffsets_Actor.NetTag); }
+ 	float& NetUpdateFrequency() { return Value<float>(PropOffsets_Actor.NetUpdateFrequency); }
+ 	float& OddsOfAppearing() { return Value<float>(PropOffsets_Actor.OddsOfAppearing); }
+-	float& OldAnimRate() { return Value<float>(PropOffsets_Actor.OldAnimRate); }
++	float& OldAnimRate() { return PropOffsets_Actor.OldAnimRate.DataOffset != ~(size_t)0 ? Value<float>(PropOffsets_Actor.OldAnimRate) : OldAnimRateFallback; } // HP2 has no OldAnimRate
++	float OldAnimRateFallback = 0.0f;
+ 	vec3& OldLocation() { return Value<vec3>(PropOffsets_Actor.OldLocation); }
+ 	int& OtherTag() { return Value<int>(PropOffsets_Actor.OtherTag); }
+ 	UActor*& Owner() { return Value<UActor*>(PropOffsets_Actor.Owner); }
+diff --git a/SurrealEngine/Packages/Engine/Actors/UActor_Animation.cpp b/SurrealEngine/Packages/Engine/Actors/UActor_Animation.cpp
+index e58877fd..93f47dfc 100644
+--- a/SurrealEngine/Packages/Engine/Actors/UActor_Animation.cpp
++++ b/SurrealEngine/Packages/Engine/Actors/UActor_Animation.cpp
+@@ -1,11 +1,25 @@
+ 
+ #include "Precomp.h"
++#include <set>
+ #include "UActor.h"
+ #include "Utils/Logger.h"
+ #include "VM/ScriptCall.h"
+ #include "VM/Frame.h"
+ #include "Packages/Engine/Resources/Mesh/USkeletalMesh.h"
+ #include "Engine.h"
++#include "Render/SkeletalPose.h"
++#include "Math/coords.h"
++
++// GetSequence silently falls back to the first sequence; report names a mesh does not have (once each).
++static void ReportMissingSequence(UMesh* mesh, MeshAnimSeq* found, const NameString& sequence)
++{
++	static std::set<std::pair<UMesh*, std::string>> reported;
++	if (found && found->Name == sequence)
++		return;
++	if (reported.insert({ mesh, sequence.ToString() }).second)
++		LogMessage("Missing animation '" + sequence.ToString() + "' in " + mesh->Name.ToString());
++}
++
+ 
+ bool UActor::HasAnim(const NameString& sequence)
+ {
+@@ -17,9 +31,10 @@ bool UActor::IsAnimating()
+ 	return AnimRate() != 0.0f;
+ }
+ 
++// The HP variants take an animation channel type and root bone for partial-body animation. A root bone
++// on the actor itself isn't supported yet (channels are separate actors), so these act on the whole skeleton.
+ bool UActor::IsAnimating_HP(std::optional<NameString> RootBone)
+ {
+-	LogUnimplemented("Actor.IsAnimating_HP");
+ 	return IsAnimating();
+ }
+ 
+@@ -37,7 +52,6 @@ void UActor::FinishAnim()
+ 
+ void UActor::FinishAnim_HP(std::optional<NameString> RootBone)
+ {
+-	LogUnimplemented("Actor.FinishAnim_HP");
+ 	FinishAnim();
+ }
+ 
+@@ -46,6 +60,7 @@ NameString UActor::GetAnimGroup(const NameString& sequence)
+ 	if (Mesh())
+ 	{
+ 		MeshAnimSeq* seq = Mesh()->GetSequence(sequence);
++		ReportMissingSequence(Mesh(), seq, sequence);
+ 		if (seq)
+ 			return seq->Group;
+ 	}
+@@ -73,6 +88,7 @@ void UActor::PlayAnim(const NameString& sequence, float rate, float tweenTime)
+ 	if (Mesh())
+ 	{
+ 		MeshAnimSeq* seq = Mesh()->GetSequence(sequence);
++		ReportMissingSequence(Mesh(), seq, sequence);
+ 		if (seq)
+ 		{
+ 			SetTweenFromAnimFrame();
+@@ -103,6 +119,7 @@ void UActor::PlayAnim(const NameString& sequence, float rate, float tweenTime)
+ 
+ 			bAnimLoop() = false;
+ 			bAnimFinished() = false;
++			StartSkeletalTween(tweenTime);
+ 		}
+ 	}
+ }
+@@ -248,6 +265,7 @@ void UActor::LoopAnim(const NameString& sequence, float rate, float tweenTime, f
+ 	if (Mesh())
+ 	{
+ 		MeshAnimSeq* seq = Mesh()->GetSequence(sequence);
++		ReportMissingSequence(Mesh(), seq, sequence);
+ 		if (seq)
+ 		{
+ 			if (AnimSequence() == sequence && IsAnimating() && bAnimLoop())
+@@ -256,7 +274,8 @@ void UActor::LoopAnim(const NameString& sequence, float rate, float tweenTime, f
+ 				{
+ 					AnimRate() = rate * seq->Rate / seq->NumFrames;
+ 					AnimMinRate() = minRate * seq->Rate / seq->NumFrames;
+-					TweenRate() = tweenTime > 0.0f ? 1.0f / (tweenTime * seq->NumFrames) : 0.0f;
++					if (!UsesSkeletalTween())
++						TweenRate() = tweenTime > 0.0f ? 1.0f / (tweenTime * seq->NumFrames) : 0.0f;
+ 					OldAnimRate() = AnimRate();
+ 				}
+ 			}
+@@ -289,6 +308,7 @@ void UActor::LoopAnim(const NameString& sequence, float rate, float tweenTime, f
+ 				}
+ 				bAnimFinished() = false;
+ 				bAnimLoop() = true;
++				StartSkeletalTween(tweenTime);
+ 			}
+ 		}
+ 	}
+@@ -299,6 +319,7 @@ void UActor::TweenAnim(const NameString& sequence, float tweenTime)
+ 	if (Mesh())
+ 	{
+ 		MeshAnimSeq* seq = Mesh()->GetSequence(sequence);
++		ReportMissingSequence(Mesh(), seq, sequence);
+ 		if (seq)
+ 		{
+ 			SetTweenFromAnimFrame();
+@@ -313,22 +334,64 @@ void UActor::TweenAnim(const NameString& sequence, float tweenTime)
+ 			bAnimNotify() = false;
+ 			bAnimFinished() = false;
+ 			bAnimLoop() = false;
++			StartSkeletalTween(tweenTime);
+ 		}
+ 	}
+ }
+ 
++bool UActor::UsesSkeletalTween()
++{
++	return engine->LaunchInfo.IsHarryPotter2() && dynamic_cast<USkeletalMesh*>(Mesh());
++}
++
++void UActor::StartSkeletalTween(float tweenTime)
++{
++	if (!UsesSkeletalTween())
++		return;
++	if (AnimFrame() < 0.0f)
++		AnimFrame() = 0.0f;
++	TweenRate() = tweenTime > 0.0f ? 1.0f / tweenTime : 0.0f;
++	SkeletalTween.serial++;
++	SkeletalTween.alpha = tweenTime > 0.0f ? 0.0f : 1.0f;
++}
++
+ void UActor::PlayAnim_HP(const NameString& Sequence, std::optional<float> Rate, std::optional<float> TweenTime, std::optional<EAnimType> Type, std::optional<NameString> RootBone)
+ {
+-	LogUnimplemented("Actor.PlayAnim_HP");
++	PlayAnim(Sequence, Rate.value_or(1.0f), TweenTime.value_or(0.0f));
++	UpdateAnimChannelsAfterPlay(Type);
+ }
+ 
+ void UActor::LoopAnim_HP(const NameString& Sequence, std::optional<float> Rate, std::optional<float> TweenTime, std::optional<float> MinRate, std::optional<EAnimType> Type, std::optional<NameString> RootBone)
+ {
+-	LogUnimplemented("Actor.LoopAnim_HP");
++	LoopAnim(Sequence, Rate.value_or(1.0f), TweenTime.value_or(0.0f), MinRate.value_or(0.0f));
++	UpdateAnimChannelsAfterPlay(Type);
++}
++
++// A channel shows its animation from the moment it plays one. An AT_Replace animation on the owner takes
++// the bones back from every channel that has not set bAnimNotReplaceable; AT_Combine leaves them layered.
++void UActor::UpdateAnimChannelsAfterPlay(std::optional<EAnimType> Type)
++{
++	if (AnimChannel.isChannel)
++	{
++		AnimChannel.active = true;
++		return;
++	}
++
++	if (Type.value_or(EAnimType::AT_Replace) != EAnimType::AT_Replace)
++		return;
++
++	for (UActor* child : ChildActors)
++	{
++		if (child && child->AnimChannel.isChannel && !child->GetBool("bAnimNotReplaceable"))
++			child->AnimChannel.active = false;
++	}
+ }
+ 
+ void UActor::TickAnimation(float elapsed)
+ {
++	if (SkeletalTween.alpha < 1.0f)
++		SkeletalTween.alpha = std::min(SkeletalTween.alpha + elapsed * TweenRate(), 1.0f);
++
+ 	if (StateFrame && StateFrame->GetLatentState() == LatentRunState::FinishAnim)
+ 	{
+ 		if (!IsAnimating() || AnimFrame() >= AnimLast())
+@@ -593,27 +656,134 @@ void UActor::SetTweenFromBlendAnimFrame(int slot)
+ 
+ UActor* UActor::CreateAnimChannel(UClass* NewClass, EAnimType Type, const NameString& RootBone, bool bTransient)
+ {
+-	auto animChannel = Spawn(NewClass, {}, {}, {}, {});
+-	LogUnimplemented("Actor.CreateAnimChannel");
++	UActor* animChannel = Spawn(NewClass, this, {}, Location(), Rotation());
++	if (animChannel)
++	{
++		animChannel->AnimChannel.isChannel = true;
++		animChannel->AnimChannel.type = Type;
++		animChannel->AnimChannel.rootBone = RootBone;
++		animChannel->Mesh() = Mesh();
++	}
+ 	return animChannel;
+ }
+ 
+ int UActor::BoneNumber(const NameString& Bone)
+ {
+-	LogUnimplemented("Actor.BoneNumber");
+-	return 0;
++	auto mesh = UObject::TryCast<USkeletalMesh>(Mesh());
++	return mesh ? SkeletalPose::FindBone(mesh, Bone) : -1;
+ }
+ 
+ NameString UActor::BoneName(int Bone)
+ {
+-	LogUnimplemented("Actor.BoneName");
+-	return {};
++	auto mesh = UObject::TryCast<USkeletalMesh>(Mesh());
++	if (!mesh || Bone < 0 || (size_t)Bone >= mesh->RefSkeleton.size())
++		return {};
++	return mesh->RefSkeleton[Bone].Name;
++}
++
++static Rotator RotatorFromMatrix(const mat4& m);
++
++bool UActor::GetBoneToWorld(const NameString& Bone, mat4& boneToWorld)
++{
++	auto mesh = UObject::TryCast<USkeletalMesh>(Mesh());
++	if (!mesh)
++		return false;
++	int index = SkeletalPose::FindBone(mesh, Bone);
++	if (index < 0)
++		return false;
++
++	UActor* animSource = (bAnimByOwner() && Owner()) ? Owner() : this;
++	Array<mat4> bones;
++	SkeletalPose::ComputeActorPose(mesh, animSource, bones);
++	mat4 objectToWorld = mat4::translate(Location() + PrePivot() + SkeletalMeshBaseOffset(this, mesh)) * Coords::Rotation(Rotation()).ToMatrix() * mat4::scale(DrawScale());
++	boneToWorld = objectToWorld * SkeletalMeshMirror(mesh) * mesh->meshToObject * bones[index];
++	return true;
++}
++
++// The rotation an attached actor needs so that its own (mirrored) mesh lines up with the bone.
++static Rotator BoneAttachRotation(UMesh* mesh, const mat4& boneToWorld)
++{
++	return RotatorFromMatrix(boneToWorld * SkeletalMeshMirror(mesh));
+ }
+ 
+ vec3 UActor::BonePos(const NameString& Bone)
+ {
+-	LogUnimplemented("Actor.BonePos");
+-	return vec3(0.0f);
++	mat4 boneToWorld;
++	if (!GetBoneToWorld(Bone, boneToWorld))
++		return Location();
++	return (boneToWorld * vec4(0.0f, 0.0f, 0.0f, 1.0f)).xyz();
++}
++
++// Finds the rotator whose rotation matrix best matches the (possibly scaled) axes of a bone matrix.
++static Rotator RotatorFromMatrix(const mat4& m)
++{
++	vec3 x = normalize((m * vec4(1.0f, 0.0f, 0.0f, 0.0f)).xyz());
++	vec3 y = normalize((m * vec4(0.0f, 1.0f, 0.0f, 0.0f)).xyz());
++	Rotator base = Rotator::FromVector(x);
++	mat4 baseMatrix = Coords::Rotation(base).ToMatrix();
++	vec3 y0 = (baseMatrix * vec4(0.0f, 1.0f, 0.0f, 0.0f)).xyz();
++	vec3 z0 = (baseMatrix * vec4(0.0f, 0.0f, 1.0f, 0.0f)).xyz();
++	int roll = (int)(std::atan2(dot(y, z0), dot(y, y0)) * (32768.0f / 3.14159265359f));
++
++	Rotator best = base;
++	float bestError = 1e9f;
++	for (int sign : { 1, -1 })
++	{
++		Rotator candidate = base;
++		candidate.Roll = sign * roll;
++		vec3 yc = (Coords::Rotation(candidate).ToMatrix() * vec4(0.0f, 1.0f, 0.0f, 0.0f)).xyz();
++		float error = length(yc - y);
++		if (error < bestError)
++		{
++			bestError = error;
++			best = candidate;
++		}
++	}
++	return best;
++}
++
++Rotator UActor::BoneRot(const NameString& Bone)
++{
++	mat4 boneToWorld;
++	if (!GetBoneToWorld(Bone, boneToWorld))
++		return Rotation();
++	return BoneAttachRotation(Mesh(), boneToWorld);
++}
++
++bool UActor::GetBoneLocation(int boneIndex, vec3& location, Rotator& rotation)
++{
++	NameString bone = BoneName(boneIndex);
++	mat4 boneToWorld;
++	if (bone.IsNone() || !GetBoneToWorld(bone, boneToWorld))
++		return false;
++	location = (boneToWorld * vec4(0.0f, 0.0f, 0.0f, 1.0f)).xyz();
++	rotation = BoneAttachRotation(Mesh(), boneToWorld);
++	return true;
++}
++
++// HP2 pawns publish where their weapon bone is every frame (Pawn.WeaponLoc/WeaponRot). Spells, carried
++// items and the wand itself are placed from it.
++void UActor::UpdateWeaponBone()
++{
++	auto mesh = UObject::TryCast<USkeletalMesh>(Mesh());
++	if (!mesh || !HasProperty("WeaponLoc"))
++		return;
++
++	int bone = -1;
++	for (const char* name : { "WeaponRight", "RightHand", "bip01 R Hand" })
++	{
++		bone = SkeletalPose::FindBone(mesh, name);
++		if (bone >= 0)
++			break;
++	}
++
++	vec3 location;
++	Rotator rotation;
++	if (bone >= 0 && GetBoneLocation(bone, location, rotation))
++	{
++		SetVector("WeaponLoc", location);
++		SetRotator("WeaponRot", rotation);
++	}
+ }
+ 
+ UTexture* UActor::GetMultiskin(int index)
+@@ -624,8 +794,31 @@ UTexture* UActor::GetMultiskin(int index)
+ 		return nullptr;
+ }
+ 
++// HP2: the size of the actor's render bounding box, returned as (X, Y, X) like the original
++// native. ActorShadow sizes itself from it. The original's values track the skeletal mesh's own
++// reference-pose bounds without DrawScale (the 10x-scaled Whomping Willow reports 236, its
++// unscaled width); this reproduces that to within ~35%.
+ vec3 UActor::GetRenderExtent()
+ {
+-	LogUnimplemented("Actor.GetRenderExtent");
+-	return vec3(100.0f);
++	auto mesh = UObject::TryCast<USkeletalMesh>(Mesh());
++	if (!mesh)
++	{
++		LogUnimplemented("Actor.GetRenderExtent");
++		return vec3(100.0f);
++	}
++
++	Array<mat4> bones;
++	SkeletalPose::ComputeReferencePose(mesh, bones);
++	Array<vec3> points;
++	SkeletalPose::Skin(mesh, bones, points);
++	if (points.empty())
++		return vec3(0.0f);
++
++	vec3 lo(1e30f), hi(-1e30f);
++	for (const vec3& p : points)
++	{
++		lo = vec3(std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z));
++		hi = vec3(std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z));
++	}
++	return vec3(hi.x - lo.x, hi.y - lo.y, hi.x - lo.x);
+ }
+diff --git a/SurrealEngine/Packages/Engine/Actors/UActor_Base.cpp b/SurrealEngine/Packages/Engine/Actors/UActor_Base.cpp
+index a3942d45..aed23245 100644
+--- a/SurrealEngine/Packages/Engine/Actors/UActor_Base.cpp
++++ b/SurrealEngine/Packages/Engine/Actors/UActor_Base.cpp
+@@ -16,7 +16,9 @@ void UActor::InitBase()
+ 	if (engine->LaunchInfo.ue1Version > 219)
+ 	{
+ 		NameString attachTag = AttachTag();
+-		if (!attachTag.IsNone())
++		// HP2's Mover script attaches its AttachTag actors itself.
++		bool attachTagApplies = !engine->LaunchInfo.IsHarryPotter2();
++		if (!attachTag.IsNone() && attachTagApplies)
+ 		{
+ 			for (UActor* levelActor : XLevel()->Actors)
+ 			{
+@@ -33,10 +35,26 @@ void UActor::InitBase()
+ 	bool isDecorationInventoryOrPawn = UObject::TryCast<UDecoration>(this) || UObject::TryCast<UInventory>(this) || UObject::TryCast<UPawn>(this);
+ 	if (isDecorationInventoryOrPawn && !ActorBase() && bCollideWorld() && (Physics() == PHYS_None || Physics() == PHYS_Rotating))
+ 	{
+-		CollisionHitList hits = XLevel()->Collision.OverlapTest(this);
+-		if (!hits.empty())
++		if (engine->LaunchInfo.IsHarryPotter2())
+ 		{
+-			SetBase(hits.front().Actor, true);
++			// Like UE1's AActor::FindBase: only what lies directly below (within 8 units) becomes the base.
++			TraceFlags flags;
++			flags.world = true;
++			flags.movers = true;
++			flags.pawns = true;
++			flags.others = true;
++			vec3 extent(CollisionRadius(), CollisionRadius(), CollisionHeight());
++			CollisionHit hit = XLevel()->Collision.TraceFirstHit(Location(), Location() - vec3(0.0f, 0.0f, 8.0f), this, extent, flags);
++			if (hit.Fraction < 1.0f && hit.Normal.z > 0.7f)
++				SetBase(hit.Actor ? hit.Actor : Level(), true);
++		}
++		else
++		{
++			CollisionHitList hits = XLevel()->Collision.OverlapTest(this);
++			if (!hits.empty())
++			{
++				SetBase(hits.front().Actor, true);
++			}
+ 		}
+ 	}
+ 
+diff --git a/SurrealEngine/Packages/Engine/Actors/UActor_PhysFalling.cpp b/SurrealEngine/Packages/Engine/Actors/UActor_PhysFalling.cpp
+index 967106af..011d55e1 100644
+--- a/SurrealEngine/Packages/Engine/Actors/UActor_PhysFalling.cpp
++++ b/SurrealEngine/Packages/Engine/Actors/UActor_PhysFalling.cpp
+@@ -9,13 +9,14 @@
+ #include "Packages/Engine/Resources/Level/ULevel.h"
+ #include "Packages/Engine/Resources/Level/UModel.h"
+ #include "Engine.h"
++#include "Utils/Logger.h"
+ 
+ void UActor::TickFalling(float elapsed)
+ {
+ 	if (HasLeftWorld())
+ 		return;
+ 
+-	UZoneInfo* zone = Region().Zone;
++	UZoneInfo* zone = Region().Zone ? Region().Zone : engine->LevelInfo;
+ 	UDecoration* decor = UObject::TryCast<UDecoration>(this);
+ 	UPawn* pawn = UObject::TryCast<UPawn>(this);
+ 
+@@ -40,7 +41,7 @@ void UActor::TickFalling(float elapsed)
+ 	{
+ 		gravityScale = 1.0f;
+ 	}
+-	else if (pawn && pawn->FootRegion().Zone->bWaterZone() && velocity.z < 0.0f)
++	else if (pawn && pawn->FootRegion().Zone && pawn->FootRegion().Zone->bWaterZone() && velocity.z < 0.0f)
+ 	{
+ 		fluidFriction = pawn->FootRegion().Zone->ZoneFluidFriction();
+ 	}
+@@ -87,13 +88,15 @@ void UActor::TickFalling(float elapsed)
+ 
+ 		if (hit.Fraction < 1.0f)
+ 		{
+-			if (hit.Actor->IsA("Pawn"))
++			if (hit.Actor && hit.Actor->IsA("Pawn"))
+ 			{
+ 				// So projectiles don't think they hit a wall.
+ 			}
+ 			else
+ 			{
+ 				FireHitWall(hit);
++				if (TryLedgeMount(hit.Normal))
++					return;
+ 			}
+ 
+ 			// Hit the level
+@@ -133,3 +136,56 @@ void UActor::TickFalling(float elapsed)
+ 		}
+ 	}
+ }
++
++// HP2's physics grabs ledges: a pawn that jumps into a wall below a ledge it can reach (MaxMountHeight above its
++// feet, with room to stand on top) gets the Mount(Delta) event and climbs up in script (harry.Mounting).
++bool UActor::TryLedgeMount(const vec3& wallNormal)
++{
++	if (!engine->LaunchInfo.IsHarryPotter2() || !HasProperty("MaxMountHeight") || std::abs(wallNormal.z) > 0.3f)
++		return false;
++	if (!FindEventFunction(this, "Mount"))
++		return false;
++
++	vec3 into = vec3(-wallNormal.x, -wallNormal.y, 0.0f);
++	if (length(into) < 0.01f)
++		return false;
++	into = normalize(into);
++	if (dot(Acceleration(), into) <= 0.0f)
++		return false;
++
++	float radius = CollisionRadius();
++	float height = CollisionHeight();
++	float feet = Location().z - height;
++	float maxMount = GetFloat("MaxMountHeight");
++	float minMount = HasProperty("MaxStepHeight") ? GetFloat("MaxStepHeight") : 25.0f;
++
++	vec3 hitLocation, hitNormal;
++	vec3 above = vec3(Location().x, Location().y, feet + maxMount + 2.0f * height);
++	vec3 probeTop = above + into * (2.0f * radius + 4.0f);
++	vec3 probeBottom = vec3(probeTop.x, probeTop.y, feet + minMount);
++
++	// Head room above the pawn, then over the ledge, then down onto it.
++	if (Trace(hitLocation, hitNormal, above, Location(), false, vec3(0.0f)))
++		return false;
++	if (length(hitLocation - above) > 1.0f)
++		return false;
++	Trace(hitLocation, hitNormal, probeTop, above, false, vec3(0.0f));
++	if (length(hitLocation - probeTop) > 1.0f)
++		return false;
++	Trace(hitLocation, hitNormal, probeBottom, probeTop, false, vec3(0.0f));
++	if (length(hitLocation - probeBottom) < 1.0f || hitNormal.z < 0.7f)
++		return false;
++
++	float ledgeHeight = hitLocation.z - feet;
++	if (getenv("UE1PAD_TRACE_MOUNT"))
++		LogMessage("Ledge candidate height " + std::to_string(ledgeHeight) + " (max " + std::to_string(maxMount) + ")");
++	if (ledgeHeight > maxMount || ledgeHeight < minMount)
++		return false;
++
++	vec3 destination = vec3(hitLocation.x, hitLocation.y, hitLocation.z + height + 1.0f);
++	if (!XLevel()->Collision.OverlapTest(destination, height, radius, false, true, false).empty())
++		return false;
++
++	CallEvent(this, "Mount", { ExpressionValue::VectorValue(destination - Location()) });
++	return true;
++}
+diff --git a/SurrealEngine/Packages/Engine/Actors/UActor_PhysInterpolating.cpp b/SurrealEngine/Packages/Engine/Actors/UActor_PhysInterpolating.cpp
+index 1482b943..05b7a9ce 100644
+--- a/SurrealEngine/Packages/Engine/Actors/UActor_PhysInterpolating.cpp
++++ b/SurrealEngine/Packages/Engine/Actors/UActor_PhysInterpolating.cpp
+@@ -12,8 +12,82 @@
+ #include "Packages/Engine/Resources/Level/UModel.h"
+ #include "Engine.h"
+ 
++// HP2 interpolation is driven by an InterpolationManager actor (Dest/Last points, PhysAlpha) rather than by
++// the actor's own Target/PhysAlpha. Segments are cubic Beziers from Last to Dest using Last.StartControlPoint
++// and Dest.EndControlPoint; Dest.PathDist is the segment length. Speed is the actor's IPSpeed (set each tick
++// by HP2's script SplineTick), else the point's DesiredSpeed. Arrival is handed to the script InterpolateEnd.
++void UActor::TickInterpolatingHarryPotter2(float elapsed)
++{
++	OldLocation() = Location();
++
++	UObject* manager = GetUObject("TickParent");
++	if ((!manager || !manager->IsA("InterpolationManager")) && HasProperty("SplineManager"))
++		manager = GetUObject("SplineManager");
++	if (!manager || !manager->IsA("InterpolationManager") || manager->GetUObject("Owner") != this)
++		return;
++
++	float pause = manager->GetFloat("RemainingPause");
++	if (pause > 0.0f)
++	{
++		pause -= elapsed;
++		manager->SetFloat("RemainingPause", pause);
++		if (pause <= 0.0f)
++		{
++			if (UObject* dest = manager->GetUObject("Dest"))
++				CallEvent(dest, NameString("InterpolateEnd"), { ExpressionValue::ObjectValue(manager), ExpressionValue::BoolValue(true) });
++		}
++		return;
++	}
++
++	auto dest = UObject::TryCast<UActor>(manager->GetUObject("Dest"));
++	if (!dest)
++		return;
++	auto last = UObject::TryCast<UActor>(manager->GetUObject("Last"));
++	if (!last)
++		last = UObject::TryCast<UActor>(dest->GetUObject("Prev"));
++
++	vec3 p0 = last ? last->Location() : Location();
++	vec3 p1 = p0 + (last ? last->GetVector("StartControlPoint") : vec3(0.0f));
++	vec3 p3 = dest->Location();
++	vec3 p2 = p3 + dest->GetVector("EndControlPoint");
++
++	float pathDist = dest->GetFloat("PathDist");
++	if (pathDist <= 0.0f)
++		pathDist = std::max(length(p3 - p0), 1.0f);
++
++	float speed = HasProperty("IPSpeed") ? GetFloat("IPSpeed") : 0.0f;
++	if (speed <= 0.0f)
++		speed = dest->GetFloat("DesiredSpeed");
++	if (speed <= 0.0f)
++		speed = manager->GetFloat("PhysRate") * pathDist;
++
++	float alpha = manager->GetFloat("PhysAlpha") + speed * elapsed / pathDist;
++	if (alpha >= 1.0f)
++	{
++		Location() = p3;
++		manager->SetFloat("PhysAlpha", 0.0f);
++		CallEvent(dest, NameString("InterpolateEnd"), { ExpressionValue::ObjectValue(manager), ExpressionValue::BoolValue(true) });
++		return;
++	}
++	manager->SetFloat("PhysAlpha", alpha);
++
++	float t = alpha, u = 1.0f - t;
++	vec3 position = p0 * (u * u * u) + p1 * (3.0f * u * u * t) + p2 * (3.0f * u * t * t) + p3 * (t * t * t);
++	vec3 tangent = (p1 - p0) * (3.0f * u * u) + (p2 - p1) * (6.0f * u * t) + (p3 - p2) * (3.0f * t * t);
++
++	Location() = position;
++	if (!GetBool("bInterpolating_IgnoreRot") && length(tangent) > 0.001f)
++		Rotation() = Rotator::FromVector(tangent);
++}
++
+ void UActor::TickInterpolating(float elapsed)
+ {
++	if (engine->LaunchInfo.IsHarryPotter2())
++	{
++		TickInterpolatingHarryPotter2(elapsed);
++		return;
++	}
++
+ 	OldLocation() = Location();
+ 
+ 	float timeLeft = elapsed;
+diff --git a/SurrealEngine/Packages/Engine/Actors/UActor_PhysTrailer.cpp b/SurrealEngine/Packages/Engine/Actors/UActor_PhysTrailer.cpp
+index 519c390d..c920a678 100644
+--- a/SurrealEngine/Packages/Engine/Actors/UActor_PhysTrailer.cpp
++++ b/SurrealEngine/Packages/Engine/Actors/UActor_PhysTrailer.cpp
+@@ -2,14 +2,38 @@
+ #include "Precomp.h"
+ #include "UActor.h"
+ #include "Engine.h"
++#include "Math/coords.h"
+ 
+ void UActor::TickTrailer(float elapsed)
+ {
+ 	if (!Owner())
+ 		return;
+ 
++	// HP2's Actor.AttachToOwner(Bone) stores the owner's bone index + 1 in AnimBone.
++	if (engine->LaunchInfo.IsHarryPotter2() && HasProperty("AnimBone"))
++	{
++		int animBone = (int)GetInt("AnimBone");
++		vec3 boneLocation;
++		Rotator boneRotation;
++		if (animBone > 0 && Owner()->GetBoneLocation(animBone - 1, boneLocation, boneRotation))
++		{
++			SetLocation(boneLocation);
++			SetRotation(boneRotation);
++			return;
++		}
++	}
++
+ 	vec3 newLocation = Owner()->Location();
+ 
++	if (engine->LaunchInfo.IsHarryPotter2())
++	{
++		// HP2 trails at PrePivot in the owner's frame (torch flames sit in front of the torch).
++		if (bTrailerPrePivot())
++			newLocation += (Coords::Rotation(Owner()->Rotation()).ToMatrix() * vec4(PrePivot(), 0.0f)).xyz();
++		SetLocation(newLocation);
++		return;
++	}
++
+ 	if (engine->LaunchInfo.ue1Version >= 400 && bTrailerPrePivot())
+ 	{
+ 		newLocation += PrePivot();
+diff --git a/SurrealEngine/Packages/Engine/Resources/Level/ULevel.h b/SurrealEngine/Packages/Engine/Resources/Level/ULevel.h
+index 7a271fdb..c11ab450 100644
+--- a/SurrealEngine/Packages/Engine/Resources/Level/ULevel.h
++++ b/SurrealEngine/Packages/Engine/Resources/Level/ULevel.h
+@@ -55,4 +55,7 @@ private:
+ 	void TickActor(float elapsed, UActor* actor);
+ 
+ 	bool ticked = false;
++
++public:
++	bool IsTickedFlag() const { return ticked; }
+ };
+diff --git a/SurrealEngine/Packages/Engine/Resources/Mesh/UAnimation.cpp b/SurrealEngine/Packages/Engine/Resources/Mesh/UAnimation.cpp
+index 53982dc0..68e76e2e 100644
+--- a/SurrealEngine/Packages/Engine/Resources/Mesh/UAnimation.cpp
++++ b/SurrealEngine/Packages/Engine/Resources/Mesh/UAnimation.cpp
+@@ -7,7 +7,12 @@ void UAnimation::Load(ObjectStream* stream)
+ {
+ 	UObject::Load(stream);
+ 
+-	if (engine->LaunchInfo.IsHarryPotter1() || engine->LaunchInfo.IsHarryPotter2())
++	if (engine->LaunchInfo.IsHarryPotter2())
++	{
++		LoadHarryPotter2(stream);
++		return;
++	}
++	if (engine->LaunchInfo.IsHarryPotter1())
+ 		return; // To do: format changed. Figure out how. Maybe the arrays became skippable?
+ 
+ 	int NumRefBones = stream->ReadIndex();
+@@ -179,3 +184,117 @@ void UAnimation::Save(PackageStreamWriter* stream)
+ 		Moves.push_back(move);
+ 	}
+ }
++
++// HP2 keeps per-track key counts in the moves and stores all keys afterwards in three shared pools:
++// rotations (quaternion xyz as asin angles), positions (int16/32767 scaled per track)
++// and frame time deltas (uint8, scaled by the track's time step). Animation sequences follow the moves.
++void UAnimation::LoadHarryPotter2(ObjectStream* stream)
++{
++	int NumRefBones = stream->ReadIndex();
++	for (int i = 0; i < NumRefBones; i++)
++	{
++		RefBone refbone;
++		refbone.Name = stream->ReadName();
++		refbone.Flags = stream->ReadUInt32();
++		refbone.ParentIndex = stream->ReadUInt32();
++		RefBones.push_back(refbone);
++	}
++
++	struct TrackKeyCounts { int rotations, positions, times; float positionScale, timeStep; };
++	Array<TrackKeyCounts> counts;
++
++	int NumMoves = stream->ReadIndex();
++	for (int i = 0; i < NumMoves; i++)
++	{
++		AnimMove move;
++		move.RootSpeed3D.x = stream->ReadFloat();
++		move.RootSpeed3D.y = stream->ReadFloat();
++		move.RootSpeed3D.z = stream->ReadFloat();
++		move.TrackTime = stream->ReadFloat();
++		move.StartBone = stream->ReadUInt32();
++		move.Flags = stream->ReadUInt32();
++
++		int NumBoneIndices = stream->ReadIndex();
++		for (int j = 0; j < NumBoneIndices; j++)
++			move.BoneIndices.push_back(stream->ReadUInt32());
++
++		int NumAnimTracks = stream->ReadIndex();
++		for (int j = 0; j < NumAnimTracks; j++)
++		{
++			AnimTrack track;
++			track.Flags = stream->ReadUInt32();
++			TrackKeyCounts c;
++			c.rotations = stream->ReadIndex();
++			c.positions = stream->ReadIndex();
++			c.times = stream->ReadIndex();
++			c.positionScale = stream->ReadFloat();
++			c.timeStep = stream->ReadFloat();
++			counts.push_back(c);
++			move.AnimTracks.push_back(std::move(track));
++		}
++		Moves.push_back(std::move(move));
++	}
++
++	int NumSeqs = stream->ReadIndex();
++	for (int i = 0; i < NumSeqs; i++)
++	{
++		MeshAnimSeq seq;
++		seq.Name = stream->ReadName();
++		seq.Group = stream->ReadName();
++		seq.StartFrame = stream->ReadUInt32();
++		seq.NumFrames = stream->ReadUInt32();
++		int NumNotifys = stream->ReadIndex();
++		for (int j = 0; j < NumNotifys; j++)
++		{
++			MeshAnimNotify notify;
++			notify.Time = stream->ReadFloat();
++			notify.Function = stream->ReadName();
++			seq.Notifys.push_back(notify);
++		}
++		seq.Rate = stream->ReadFloat();
++		AnimSeqs.push_back(std::move(seq));
++	}
++
++	auto readInt16Vec = [&]() { int16_t x = stream->ReadInt16(), y = stream->ReadInt16(), z = stream->ReadInt16(); return vec3(x, y, z) * (1.0f / 32767.0f); };
++
++	// Each rotation component is stored as asin(q) in Unreal angle units (32768 = 90 degrees); w >= 0 is rebuilt.
++	Array<quaternion> rotations(stream->ReadIndex());
++	for (quaternion& q : rotations)
++	{
++		const float toRadians = 3.14159265358979f / 65536.0f;
++		float x = std::sin(stream->ReadInt16() * toRadians);
++		float y = std::sin(stream->ReadInt16() * toRadians);
++		float z = std::sin(stream->ReadInt16() * toRadians);
++		q = normalize(quaternion(x, y, z, std::sqrt(std::max(1.0f - x * x - y * y - z * z, 0.0f))));
++	}
++
++	Array<vec3> positions(stream->ReadIndex());
++	for (vec3& p : positions)
++		p = readInt16Vec();
++
++	Array<uint8_t> times(stream->ReadIndex());
++	for (uint8_t& t : times)
++		t = stream->ReadUInt8();
++
++	size_t rotIndex = 0, posIndex = 0, timeIndex = 0, trackIndex = 0;
++	for (AnimMove& move : Moves)
++	{
++		for (AnimTrack& track : move.AnimTracks)
++		{
++			const TrackKeyCounts& c = counts[trackIndex++];
++			if (rotIndex + c.rotations > rotations.size() || posIndex + c.positions > positions.size() || timeIndex + c.times > times.size())
++				Exception::Throw("HP2 animation key pools are too small in " + Name.ToString());
++
++			for (int k = 0; k < c.rotations; k++)
++				track.KeyQuat.push_back(rotations[rotIndex++]);
++			for (int k = 0; k < c.positions; k++)
++				track.KeyPos.push_back(positions[posIndex++] * c.positionScale);
++			float frame = 0.0f;
++			for (int k = 0; k < c.times; k++)
++			{
++				frame += times[timeIndex++];
++				track.KeyTime.push_back(frame * c.timeStep);
++			}
++		}
++	}
++}
+diff --git a/SurrealEngine/Packages/Engine/Resources/Mesh/UAnimation.h b/SurrealEngine/Packages/Engine/Resources/Mesh/UAnimation.h
+index d499fa44..168bd26e 100644
+--- a/SurrealEngine/Packages/Engine/Resources/Mesh/UAnimation.h
++++ b/SurrealEngine/Packages/Engine/Resources/Mesh/UAnimation.h
+@@ -2,6 +2,7 @@
+ 
+ #include "Packages/Core/UObject.h"
+ #include "Math/quaternion.h"
++#include "UMesh.h"
+ 
+ struct RefBone
+ {
+@@ -39,4 +40,8 @@ public:
+ 
+ 	Array<RefBone> RefBones;
+ 	Array<AnimMove> Moves;
++	Array<MeshAnimSeq> AnimSeqs; // Harry Potter 2 stores sequences with the animation
++
++private:
++	void LoadHarryPotter2(ObjectStream* stream);
+ };
+diff --git a/SurrealEngine/Packages/Engine/Resources/Mesh/UMesh.h b/SurrealEngine/Packages/Engine/Resources/Mesh/UMesh.h
+index 9230e81f..5338f096 100644
+--- a/SurrealEngine/Packages/Engine/Resources/Mesh/UMesh.h
++++ b/SurrealEngine/Packages/Engine/Resources/Mesh/UMesh.h
+@@ -68,9 +68,15 @@ public:
+ 		for (MeshAnimSeq& seq : AnimSeqs)
+ 			if (seq.Name == name)
+ 				return &seq;
++		if (StrictSequenceLookup)
++			return nullptr;
+ 		return !AnimSeqs.empty() ? AnimSeqs.data() : nullptr;
+ 	}
+ 
++	// HP2 (UE1 proper) ignores PlayAnim of a missing sequence, keeping the current one; the
++	// Whomping Willow relies on this to hold its pose.
++	static inline bool StrictSequenceLookup = false;
++
+ 	Array<vec3> Verts;
+ 	Array<MeshTri> Tris;
+ 	Array<MeshAnimSeq> AnimSeqs;
+diff --git a/SurrealEngine/Packages/Engine/Resources/Mesh/USkeletalMesh.cpp b/SurrealEngine/Packages/Engine/Resources/Mesh/USkeletalMesh.cpp
+index cc401a47..8b2bd0fd 100644
+--- a/SurrealEngine/Packages/Engine/Resources/Mesh/USkeletalMesh.cpp
++++ b/SurrealEngine/Packages/Engine/Resources/Mesh/USkeletalMesh.cpp
+@@ -1,6 +1,7 @@
+ 
+ #include "Precomp.h"
+ #include "USkeletalMesh.h"
++#include "Engine.h"
+ #include "Packages/Engine/Resources/Mesh/UAnimation.h"
+ 
+ void USkeletalMesh::Load(ObjectStream* stream)
+@@ -96,6 +97,13 @@ void USkeletalMesh::Load(ObjectStream* stream)
+ 	WeaponAdjust.ZAxis.x = stream->ReadFloat();
+ 	WeaponAdjust.ZAxis.y = stream->ReadFloat();
+ 	WeaponAdjust.ZAxis.z = stream->ReadFloat();
++
++	// HP2 skeletal meshes carry no sequences of their own; the default animation holds them.
++	if (engine->LaunchInfo.IsHarryPotter2() && AnimSeqs.empty() && DefaultAnimation)
++	{
++		DefaultAnimation->LoadNow();
++		AnimSeqs = DefaultAnimation->AnimSeqs;
++	}
+ }
+ 
+ void USkeletalMesh::Save(PackageStreamWriter* stream)
+diff --git a/SurrealEngine/Packages/Engine/Resources/USound.cpp b/SurrealEngine/Packages/Engine/Resources/USound.cpp
+index df526a71..1a1eaf95 100644
+--- a/SurrealEngine/Packages/Engine/Resources/USound.cpp
++++ b/SurrealEngine/Packages/Engine/Resources/USound.cpp
+@@ -15,6 +15,15 @@ void USound::Load(ObjectStream* stream)
+ 	UObject::Load(stream);
+ 
+ 	Format = stream->ReadName();
++	if (engine->LaunchInfo.IsHarryPotter2())
++	{
++		HP2Info.Flags = stream->ReadUInt32();
++		HP2Info.Duration = stream->ReadFloat();
++		HP2Info.NumSamples = stream->ReadUInt32();
++		HP2Info.BitsPerSample = stream->ReadUInt32();
++		HP2Info.Channels = stream->ReadUInt32();
++		HP2Info.SampleRate = stream->ReadUInt32();
++	}
+ 	if (stream->GetVersion() >= 63)
+ 		stream->ReadUInt32(); // lazy array skip offset
+ 	uint32_t size = stream->ReadIndex();
+@@ -27,6 +36,15 @@ void USound::Save(PackageStreamWriter* stream)
+ 	UObject::Save(stream);
+ 
+ 	stream->WriteName(Format);
++	if (engine->LaunchInfo.IsHarryPotter2())
++	{
++		stream->WriteUInt32(HP2Info.Flags);
++		stream->WriteFloat(HP2Info.Duration);
++		stream->WriteUInt32(HP2Info.NumSamples);
++		stream->WriteUInt32(HP2Info.BitsPerSample);
++		stream->WriteUInt32(HP2Info.Channels);
++		stream->WriteUInt32(HP2Info.SampleRate);
++	}
+ 	if (stream->GetVersion() >= 63)
+ 		stream->BeginSkipOffset();
+ 	stream->WriteIndex((int)Data.size());
+@@ -41,6 +59,13 @@ void USound::CheckSoundSamples()
+ 	if (samples.size() > 0)
+ 		return;
+ 
++	if (Format == "XA")
++	{
++		DecodeEAXA();
++		engine->audiodev->GetDevice()->AddSound(this);
++		return;
++	}
++
+ 	std::unique_ptr<AudioSource> source;
+ 
+ 	if (Format == "wav")
+@@ -71,6 +96,47 @@ void USound::CheckSoundSamples()
+ 	engine->audiodev->GetDevice()->AddSound(this);
+ }
+ 
++// Mono EA-XA ADPCM as used by Harry Potter 2: 15-byte frames, each a header byte
++// (predictor index << 4 | shift) followed by 28 4-bit residuals, high nibble first (as vgmstream decodes
++// EA-XA; low-first makes speech drift into clipping).
++void USound::DecodeEAXA()
++{
++	static const int coef1[4] = { 0, 240, 460, 392 };
++	static const int coef2[4] = { 0, 0, -208, -220 };
++
++	if (HP2Info.Channels != 1)
++		Exception::Throw("Unsupported EA-XA channel count in " + Name.ToString());
++
++	samples.clear();
++	samples.reserve(HP2Info.NumSamples);
++	int hist1 = 0, hist2 = 0;
++	for (size_t frame = 0; frame + 15 <= Data.size() && samples.size() < HP2Info.NumSamples; frame += 15)
++	{
++		uint8_t header = Data[frame];
++		int c1 = coef1[(header >> 4) & 3];
++		int c2 = coef2[(header >> 4) & 3];
++		int shift = (header & 0x0f) + 8;
++		for (int i = 0; i < 28 && samples.size() < HP2Info.NumSamples; i++)
++		{
++			uint8_t byte = Data[frame + 1 + i / 2];
++			int nibble = (i & 1) ? (byte & 0x0f) : (byte >> 4);
++			int32_t residual = (int32_t)((uint32_t)nibble << 28) >> shift;
++			int sample = std::clamp((residual + c1 * hist1 + c2 * hist2 + 128) >> 8, -32768, 32767);
++			hist2 = hist1;
++			hist1 = sample;
++			samples.push_back(sample / 32768.0f);
++		}
++	}
++
++	while (samples.size() % 4 != 0)
++		samples.push_back(0.0f);
++
++	frequency = HP2Info.SampleRate;
++	channels = 1;
++	duration = samples.size() / (float)frequency;
++	loopInfo = {};
++}
++
+ float USound::GetDuration()
+ {
+ 	if (duration == 0.0f)
+diff --git a/SurrealEngine/Packages/Engine/Resources/USound.h b/SurrealEngine/Packages/Engine/Resources/USound.h
+index c937674f..e7249298 100644
+--- a/SurrealEngine/Packages/Engine/Resources/USound.h
++++ b/SurrealEngine/Packages/Engine/Resources/USound.h
+@@ -32,6 +32,16 @@ public:
+ 	NameString Format;
+ 	Array<uint8_t> Data;
+ 
++	struct HarryPotter2Info
++	{
++		uint32_t Flags = 0;
++		float Duration = 0.0f;
++		uint32_t NumSamples = 0;
++		uint32_t BitsPerSample = 0;
++		uint32_t Channels = 0;
++		uint32_t SampleRate = 0;
++	} HP2Info;
++
+ 	Array<float> samples;
+ 	float duration = 0.0f;
+ 	int frequency = 0;
+@@ -44,6 +54,7 @@ public:
+ 	uint8_t GetLipsyncLetterAt(float seconds);
+ 
+ private:
++	void DecodeEAXA();
+ 	static uint8_t LetterForHz(float hz);
+ 	static constexpr int LIPSYNC_BLOCK_SIZE = 2048;
+ 	const Array<uint8_t>& GetLipsyncLetters();
+diff --git a/SurrealEngine/Packages/Engine/Subsystems/USurrealAudioDevice.cpp b/SurrealEngine/Packages/Engine/Subsystems/USurrealAudioDevice.cpp
+index f6d52c05..f53f6711 100644
+--- a/SurrealEngine/Packages/Engine/Subsystems/USurrealAudioDevice.cpp
++++ b/SurrealEngine/Packages/Engine/Subsystems/USurrealAudioDevice.cpp
+@@ -15,6 +15,21 @@
+ 
+ static float square(float x) { return x * x; }
+ 
++// HP2 reads and writes the audio device volumes as 0-1 fractions (ALAudio style); others use 0-255.
++static std::string VolumeToString(uint8_t volume)
++{
++	if (engine->LaunchInfo.IsHarryPotter2())
++		return std::to_string(volume / 255.0f);
++	return IniPropertyConverter<uint8_t>::ToString(volume);
++}
++
++static uint8_t VolumeFromString(const std::string& text)
++{
++	if (engine->LaunchInfo.IsHarryPotter2() || text.find('.') != std::string::npos)
++		return (uint8_t)std::clamp(std::atof(text.c_str()) * 255.0, 0.0, 255.0);
++	return IniPropertyConverter<uint8_t>::FromString(text);
++}
++
+ std::string USurrealAudioDevice::GetPropertyAsString(const NameString& propertyName) const
+ {
+ 	if (propertyName == "Class")
+@@ -46,9 +61,9 @@ std::string USurrealAudioDevice::GetPropertyAsString(const NameString& propertyN
+ 	else if (propertyName == "Channels")
+ 		return IniPropertyConverter<int>::ToString(Channels);
+ 	else if (propertyName == "MusicVolume")
+-		return IniPropertyConverter<uint8_t>::ToString(MusicVolume);
++		return VolumeToString(MusicVolume);
+ 	else if (propertyName == "SoundVolume")
+-		return IniPropertyConverter<uint8_t>::ToString(SoundVolume);
++		return VolumeToString(SoundVolume);
+ 	else if (propertyName == "SpeechVolume")
+ 		return IniPropertyConverter<uint8_t>::ToString(SpeechVolume);
+ 	else if (propertyName == "AmbientFactor")
+@@ -87,9 +102,9 @@ void USurrealAudioDevice::SetPropertyFromString(const NameString& propertyName,
+ 	else if (propertyName == "Channels")
+ 		Channels = IniPropertyConverter<int>::FromString(value);
+ 	else if (propertyName == "MusicVolume")
+-		MusicVolume = IniPropertyConverter<uint8_t>::FromString(value);
++		MusicVolume = VolumeFromString(value);
+ 	else if (propertyName == "SoundVolume")
+-		SoundVolume = IniPropertyConverter<uint8_t>::FromString(value);
++		SoundVolume = VolumeFromString(value);
+ 	else if (propertyName == "SpeechVolume")
+ 		SpeechVolume = IniPropertyConverter<uint8_t>::FromString(value);
+ 	else if (propertyName == "AmbientFactor")
+@@ -120,8 +135,18 @@ void USurrealAudioDevice::LoadProperties(const NameString& from)
+ 	Latency = IniPropertyConverter<int>::FromIniFile(*engine->packages->GetIniFile("System"), name_from, "Latency", Latency);
+ 	OutputRate = IniPropertyConverter<AudioFrequency>::FromIniFile(*engine->packages->GetIniFile("System"), name_from, "OutputRate", OutputRate);
+ 	Channels = IniPropertyConverter<int>::FromIniFile(*engine->packages->GetIniFile("System"), name_from, "Channels", Channels);
+-	MusicVolume = IniPropertyConverter<uint8_t>::FromIniFile(*engine->packages->GetIniFile("System"), name_from, "MusicVolume", MusicVolume);
+-	SoundVolume = IniPropertyConverter<uint8_t>::FromIniFile(*engine->packages->GetIniFile("System"), name_from, "SoundVolume", SoundVolume);
++	// Some games (HP2's ALAudio section) store volumes as 0-1 fractions rather than 0-255 bytes.
++	auto readVolume = [&](const char* key, uint8_t current) -> uint8_t
++	{
++		std::string text = engine->packages->GetIniValue("System", name_from, key, "");
++		if (text.empty())
++			return current;
++		if (text.find('.') != std::string::npos)
++			return (uint8_t)std::clamp(std::atof(text.c_str()) * 255.0, 0.0, 255.0);
++		return (uint8_t)std::clamp(std::atoi(text.c_str()), 0, 255);
++	};
++	MusicVolume = readVolume("MusicVolume", MusicVolume);
++	SoundVolume = readVolume("SoundVolume", SoundVolume);
+ 	if (engine->LaunchInfo.IsDeusEx())
+ 		SpeechVolume = IniPropertyConverter<uint8_t>::FromIniFile(*engine->packages->GetIniFile("System"), name_from, "SpeechVolume", SpeechVolume);
+ 	AmbientFactor = IniPropertyConverter<float>::FromIniFile(*engine->packages->GetIniFile("System"), name_from, "AmbientFactor", AmbientFactor);
+@@ -157,7 +182,7 @@ void USurrealAudioDevice::InitDevice()
+ 	// TODO: Add option for music buffer count
+ 	// TODO: Add option for music buffer size
+ 	m_Device = AudioDevice::Create(OutputRate.frequency, Channels, 16, 256);
+-	LogMessage("Audio device initialized");
++	LogMessage("Audio device initialized (music volume " + std::to_string(MusicVolume) + ", sound volume " + std::to_string(SoundVolume) + ")");
+ }
+ 
+ void USurrealAudioDevice::ShutdownDevice()
+@@ -367,6 +392,10 @@ void USurrealAudioDevice::UpdateMusic()
+ {
+ 	m_Device->SetMusicVolume(MusicVolume / 255.0f);
+ 
++	// HP2 drives music through its own PlayMusic/StopMusic natives and has no Song/SongSection.
++	if (engine->LaunchInfo.IsHarryPotter2())
++		return;
++
+ 	if (m_Viewport && m_Viewport->Actor() && m_Viewport->Actor()->Transition() != MTRAN_None)
+ 	{
+ 		// To do: this needs to fade out the old song before switching
+@@ -522,6 +551,22 @@ void USurrealAudioDevice::StopSound(UActor* Actor, int Id)
+ 	}
+ }
+ 
++// HP2's StopSound(optional Sound, optional Slot): stops this actor's sounds, narrowed by sound and slot.
++void USurrealAudioDevice::StopActorSounds(UActor* Actor, USound* Sound, std::optional<ESoundSlot> Slot)
++{
++	for (size_t i = 0; i < PlayingSounds.size(); i++)
++	{
++		const PlayingSound& playing = PlayingSounds[i];
++		if (!playing.IsActive || playing.Actor != Actor)
++			continue;
++		if (Sound && playing.Sound != Sound)
++			continue;
++		if (Slot && *Slot != SLOT_None && playing.Id != CreateSoundId(Actor, *Slot, false) && playing.Id != CreateSoundId(Actor, *Slot, true))
++			continue;
++		StopSound(i);
++	}
++}
++
+ void USurrealAudioDevice::StopSound(size_t index)
+ {
+ 	PlayingSound& Playing = PlayingSounds[index];
+diff --git a/SurrealEngine/Packages/Engine/Subsystems/USurrealAudioDevice.h b/SurrealEngine/Packages/Engine/Subsystems/USurrealAudioDevice.h
+index d05ff0e4..570baebc 100644
+--- a/SurrealEngine/Packages/Engine/Subsystems/USurrealAudioDevice.h
++++ b/SurrealEngine/Packages/Engine/Subsystems/USurrealAudioDevice.h
+@@ -48,6 +48,7 @@ public:
+ 
+ 	bool PlaySound(UActor* Actor, int Id, USound* Sound, vec3 Location, float Volume, float Radius, float Pitch);
+ 	void StopSound(UActor* Actor, int Id);
++	void StopActorSounds(UActor* Actor, USound* Sound, std::optional<ESoundSlot> Slot);
+ 	void ActorDestroyed(UActor* Actor);
+ 	void StopSounds();
+ 
+@@ -56,6 +57,7 @@ public:
+ 
+ 	void SetInstantMusicVolume(uint8_t newMusicVolume);
+ 	void SetInstantSoundVolume(uint8_t newSoundVolume);
++	uint8_t GetSoundVolume() const { return SoundVolume; }
+ 	void SetInstantSpeechVolume(uint8_t newSpeechVolume);
+ 
+ 	void PlayMusic(std::unique_ptr<AudioSource> source);
+diff --git a/SurrealEngine/PropertyOffsets.cpp b/SurrealEngine/PropertyOffsets.cpp
+index 5308fe1c..9583f8b1 100644
+--- a/SurrealEngine/PropertyOffsets.cpp
++++ b/SurrealEngine/PropertyOffsets.cpp
+@@ -2571,7 +2571,8 @@ PropertyOffsets_InternetLink PropOffsets_InternetLink;
+ 
+ static void InitPropertyOffsets_InternetLink(PackageManager* packages)
+ {
+-	UClass* cls = UObject::TryCast<UClass>(packages->GetPackage("IpDrv")->GetUObject("Class", "InternetLink"));
++	Package* pkg = packages->FindPackage("IpDrv");
++	UClass* cls = pkg ? UObject::TryCast<UClass>(pkg->GetUObject("Class", "InternetLink")) : nullptr;
+ 	if (!cls)
+ 	{
+ 		memset(&PropOffsets_InternetLink, 0xff, sizeof(PropOffsets_InternetLink));
+@@ -2590,7 +2591,8 @@ PropertyOffsets_UdpLink PropOffsets_UdpLink;
+ 
+ static void InitPropertyOffsets_UdpLink(PackageManager* packages)
+ {
+-	UClass* cls = UObject::TryCast<UClass>(packages->GetPackage("IpDrv")->GetUObject("Class", "UdpLink"));
++	Package* pkg = packages->FindPackage("IpDrv");
++	UClass* cls = pkg ? UObject::TryCast<UClass>(pkg->GetUObject("Class", "UdpLink")) : nullptr;
+ 	if (!cls)
+ 	{
+ 		memset(&PropOffsets_UdpLink, 0xff, sizeof(PropOffsets_UdpLink));
+@@ -2603,7 +2605,8 @@ PropertyOffsets_TcpLink PropOffsets_TcpLink;
+ 
+ static void InitPropertyOffsets_TcpLink(PackageManager* packages)
+ {
+-	UClass* cls = UObject::TryCast<UClass>(packages->GetPackage("IpDrv")->GetUObject("Class", "TcpLink"));
++	Package* pkg = packages->FindPackage("IpDrv");
++	UClass* cls = pkg ? UObject::TryCast<UClass>(pkg->GetUObject("Class", "TcpLink")) : nullptr;
+ 	if (!cls)
+ 	{
+ 		memset(&PropOffsets_TcpLink, 0xff, sizeof(PropOffsets_TcpLink));
+diff --git a/SurrealEngine/Render/RenderCanvas.cpp b/SurrealEngine/Render/RenderCanvas.cpp
+index 9228a3b7..96853aff 100644
+--- a/SurrealEngine/Render/RenderCanvas.cpp
++++ b/SurrealEngine/Render/RenderCanvas.cpp
+@@ -33,12 +33,26 @@ void RenderSubsystem::ResetCanvas()
+ 	int vertResolution = engine->LaunchInfo.ue1Version < 400 ? 768 : 960;
+ 	Canvas.uiscale = std::max((engine->viewport->ViewportHeight() + vertResolution / 2) / vertResolution, 1);
+ 
++	// The Harry Potter games lay their UI out for 4:3 and scale it by width; on wider screens draw the
++	// 2D canvas into a centered 4:3 region so menus are not scaled past the screen height.
++	int canvasWidth = engine->viewport->ViewportWidth();
++	int canvasLeft = 0;
++	if (engine->LaunchInfo.IsHarryPotter())
++	{
++		int width43 = (int)std::round(engine->viewport->ViewportHeight() * (4.0f / 3.0f));
++		if (width43 < canvasWidth)
++		{
++			canvasLeft = (canvasWidth - width43) / 2;
++			canvasWidth = width43;
++		}
++	}
++
+ 	SceneNode frame;
+-	Canvas.Frame.XB = 0;
++	Canvas.Frame.XB = canvasLeft;
+ 	Canvas.Frame.YB = 0;
+-	Canvas.Frame.X = engine->viewport->ViewportWidth();
++	Canvas.Frame.X = canvasWidth;
+ 	Canvas.Frame.Y = engine->viewport->ViewportHeight();
+-	Canvas.Frame.FX = (float)engine->viewport->ViewportWidth();
++	Canvas.Frame.FX = (float)canvasWidth;
+ 	Canvas.Frame.FY = (float)engine->viewport->ViewportHeight();
+ 	Canvas.Frame.FX2 = Canvas.Frame.FX * 0.5f;
+ 	Canvas.Frame.FY2 = Canvas.Frame.FY * 0.5f;
+@@ -51,7 +65,13 @@ void RenderSubsystem::ResetCanvas()
+ 	float RFY2 = 2.0f * RProjZ * Aspect / Canvas.Frame.FY;
+ 	Canvas.Frame.Projection = mat4::frustum(-RProjZ, RProjZ, -Aspect * RProjZ, Aspect * RProjZ, 1.0f, 32768.0f, handedness::left, clipzrange::zero_positive_w);
+ 
+-	int sizeX = (int)(engine->viewport->ViewportWidth() / (float)Canvas.uiscale);
++	Canvas.FullWidthFrame = Canvas.Frame;
++	Canvas.FullWidthFrame.XB = 0;
++	Canvas.FullWidthFrame.X = engine->viewport->ViewportWidth();
++	Canvas.FullWidthFrame.FX = (float)Canvas.FullWidthFrame.X;
++	Canvas.FullWidthFrame.FX2 = Canvas.FullWidthFrame.FX * 0.5f;
++
++	int sizeX = (int)(canvasWidth / (float)Canvas.uiscale);
+ 	int sizeY = (int)(engine->viewport->ViewportHeight() / (float)Canvas.uiscale);
+ 	engine->canvas->CurX() = 0.0f;
+ 	engine->canvas->CurY() = 0.0f;
+@@ -65,11 +85,6 @@ void RenderSubsystem::ResetCanvas()
+ 	engine->canvas->SizeX() = sizeX;
+ 	engine->canvas->SizeY() = sizeY;
+ 
+-	if (engine->LaunchInfo.IsHarryPotter1())
+-	{
+-		engine->canvas->ClipX() = (float)sizeY * (4.0f / 3.0f);
+-		engine->canvas->SizeX() = (int)std::round(sizeY * (4.0f / 3.0f));
+-	}
+ 
+ 	//engine->viewport->bShowWindowsMouse() = true; // bShowWindowsMouse is set to true by WindowConsole if mouse cursor should be visible
+ 	//engine->viewport->bWindowsMouseAvailable() = true; // if true then RenderUWindow updates mouse pos from (WindowsMouseX,WindowsMouseY), otherwise it uses KeyEvent(IK_MouseX, delta) + KeyEvent(IK_MouseY, delta). Maybe used for windowed mode?
+@@ -132,11 +147,12 @@ void RenderSubsystem::DrawActor(UActor* actor, bool WireFrame, bool ClearZ)
+ 	if (ClearZ)
+ 		Device->ClearZ();
+ 
++	bool wasHidden = actor->bHidden();
+ 	actor->bHidden() = false;
+ 	VisibleMesh vismesh;
+ 	if (vismesh.DrawMesh(&MainFrame, actor, WireFrame, false))
+ 		vismesh.DrawMesh(&MainFrame, actor, WireFrame, true);
+-	actor->bHidden() = true;
++	actor->bHidden() = wasHidden;
+ 
+ 	Device->SetSceneNode(&Canvas.Frame);
+ }
+@@ -165,11 +181,12 @@ void RenderSubsystem::DrawClippedActor(UActor* actor, bool WireFrame, int X, int
+ 	if (ClearZ)
+ 		Device->ClearZ();
+ 
++	bool wasHidden = actor->bHidden();
+ 	actor->bHidden() = false;
+ 	VisibleMesh vismesh;
+ 	if (vismesh.DrawMesh(&MainFrame, actor, WireFrame, false))
+ 		vismesh.DrawMesh(&MainFrame, actor, WireFrame, true);
+-	actor->bHidden() = true;
++	actor->bHidden() = wasHidden;
+ 
+ 	Device->SetSceneNode(&Canvas.Frame);
+ }
+@@ -199,6 +216,9 @@ void RenderSubsystem::DrawTile(UTexture* Tex, float x, float y, float XL, float
+ 	if (Tex->bMasked())
+ 		flags |= PF_Masked;
+ 
++	if (DrawFullWidthTile(texinfo, Rectf::xywh(x, y, XL, YL), Rectf::xywh(U, V, UL, VL), Z, color, fog, flags))
++		return;
++
+ 	Device->DrawTile(texinfo, x * Canvas.uiscale, y * Canvas.uiscale, XL * Canvas.uiscale, YL * Canvas.uiscale, U, V, UL, VL, Z, color, fog, flags);
+ }
+ 
+@@ -481,6 +501,9 @@ void RenderSubsystem::DrawTile(TextureInfo& texinfo, const Rectf& dest, const Re
+ 	if (dest.left > dest.right || dest.top > dest.bottom)
+ 		return;
+ 
++	if (dest.top >= clipBox.top && dest.bottom <= clipBox.bottom && DrawFullWidthTile(texinfo, dest, src, Z, color, fog, flags))
++		return;
++
+ 	if (dest.left >= clipBox.left && dest.top >= clipBox.top && dest.right <= clipBox.right && dest.bottom <= clipBox.bottom)
+ 	{
+ 		Device->DrawTile(texinfo, dest.left * Canvas.uiscale, dest.top * Canvas.uiscale, (dest.right - dest.left) * Canvas.uiscale, (dest.bottom - dest.top) * Canvas.uiscale, src.left, src.top, src.right - src.left, src.bottom - src.top, Z, color, fog, flags);
+@@ -519,6 +542,24 @@ void RenderSubsystem::DrawTile(TextureInfo& texinfo, const Rectf& dest, const Re
+ 	}
+ }
+ 
++// On wide screens the HP canvas is a centred 4:3 region. Solid-colour tiles spanning its whole width are
++// letterbox bars, fades and black screens, so they are stretched across the full window instead.
++// Pictures are left alone so menu backgrounds keep their aspect ratio.
++bool RenderSubsystem::DrawFullWidthTile(TextureInfo& texinfo, const Rectf& dest, const Rectf& src, float Z, vec4 color, vec4 fog, uint32_t flags)
++{
++	if (Canvas.Frame.XB <= 0 || dest.left > 0.5f || dest.right < engine->canvas->SizeX() - 0.5f)
++		return false;
++
++	bool solidColor = std::abs(src.right - src.left) <= 4.0f || texinfo.USize <= 16;
++	if (!solidColor)
++		return false;
++
++	Device->SetSceneNode(&Canvas.FullWidthFrame);
++	Device->DrawTile(texinfo, 0.0f, dest.top * Canvas.uiscale, (float)Canvas.FullWidthFrame.X, (dest.bottom - dest.top) * Canvas.uiscale, src.left, src.top, src.right - src.left, src.bottom - src.top, Z, color, fog, flags);
++	Device->SetSceneNode(&Canvas.Frame);
++	return true;
++}
++
+ void RenderSubsystem::Draw2DLine(vec4 Color, uint32_t LineFlags, vec3 P1, vec3 P2, bool useUIScale)
+ {
+ 	auto uiscale = useUIScale ? static_cast<float>(Canvas.uiscale) : 1.0f;
+diff --git a/SurrealEngine/Render/RenderSubsystem.cpp b/SurrealEngine/Render/RenderSubsystem.cpp
+index f3fcef6d..75ebc99b 100644
+--- a/SurrealEngine/Render/RenderSubsystem.cpp
++++ b/SurrealEngine/Render/RenderSubsystem.cpp
+@@ -1,5 +1,6 @@
+ 
+ #include "Precomp.h"
++#include "Utils/File.h"
+ #include "RenderSubsystem.h"
+ #include "RenderDevice/RenderDevice.h"
+ #include "GameWindow.h"
+@@ -44,7 +45,11 @@ void RenderSubsystem::DrawGame(float levelTimeElapsed)
+ 	ResetCanvas();
+ 	PreRender();
+ 
+-	if (engine->LaunchInfo.ue1Version <= 219 || engine->console->bNoDrawWorld() == false)
++	// HP2 sets PlayerPawn.bForceBlackScreen while a skipped cutscene fast-forwards (the HUD still draws).
++	UActor* viewActor = engine->viewport->Actor();
++	bool forceBlack = engine->LaunchInfo.IsHarryPotter2() && viewActor && viewActor->HasProperty("bForceBlackScreen") && viewActor->GetBool("bForceBlackScreen");
++
++	if ((engine->LaunchInfo.ue1Version <= 219 || engine->console->bNoDrawWorld() == false) && !forceBlack)
+ 	{
+ 		DrawScene();
+ 		RenderOverlays();
+@@ -56,6 +61,55 @@ void RenderSubsystem::DrawGame(float levelTimeElapsed)
+ 	PostRender();
+ 
+ 	Device->Unlock(true);
++	CaptureDebugFrame();
++}
++
++// UE1PAD_SHOT_FRAMES=120,600 writes those frame numbers as BMPs into UE1PAD_SHOT_DIR (default: cwd).
++void RenderSubsystem::CaptureDebugFrame()
++{
++	static const char* framesEnv = getenv("UE1PAD_SHOT_FRAMES");
++	static int frameNumber = 0;
++	if (!framesEnv)
++		return;
++
++	frameNumber++;
++	std::string wanted = std::string(",") + framesEnv + ",";
++	if (wanted.find("," + std::to_string(frameNumber) + ",") == std::string::npos)
++		return;
++
++	int width = engine->viewport->ViewportWidth();
++	int height = engine->viewport->ViewportHeight();
++	Array<TextureColor> pixels((size_t)width * height);
++	Device->ReadPixels(pixels.data());
++
++	int rowSize = (width * 3 + 3) & ~3;
++	uint32_t imageSize = rowSize * height;
++	Array<uint8_t> bmp(54 + imageSize, 0);
++	auto put32 = [&](size_t offset, uint32_t v) { for (int i = 0; i < 4; i++) bmp[offset + i] = (v >> (i * 8)) & 0xff; };
++	bmp[0] = 'B'; bmp[1] = 'M';
++	put32(2, (uint32_t)bmp.size());
++	put32(10, 54);
++	put32(14, 40);
++	put32(18, width);
++	put32(22, height);
++	bmp[26] = 1; bmp[28] = 24;
++	put32(34, imageSize);
++	for (int y = 0; y < height; y++)
++	{
++		uint8_t* row = &bmp[54 + (size_t)(height - 1 - y) * rowSize];
++		for (int x = 0; x < width; x++)
++		{
++			const TextureColor& c = pixels[(size_t)y * width + x];
++			row[x * 3 + 0] = c.B;
++			row[x * 3 + 1] = c.G;
++			row[x * 3 + 2] = c.R;
++		}
++	}
++
++	const char* dir = getenv("UE1PAD_SHOT_DIR");
++	std::string path = std::string(dir ? dir : ".") + "/frame_" + std::to_string(frameNumber) + ".bmp";
++	File::write_all_bytes(path, bmp.data(), bmp.size());
++	LogMessage("Captured " + path);
+ }
+ 
+ void RenderSubsystem::DrawEditorViewport()
+diff --git a/SurrealEngine/Render/RenderSubsystem.h b/SurrealEngine/Render/RenderSubsystem.h
+index cd5eb208..6fd7b4bc 100644
+--- a/SurrealEngine/Render/RenderSubsystem.h
++++ b/SurrealEngine/Render/RenderSubsystem.h
+@@ -23,6 +23,7 @@ public:
+ 	void DrawVideoFrame(TextureInfo* frame, TextureInfo* background);
+ 
+ 	void DrawGame(float levelTimeElapsed);
++	void CaptureDebugFrame();
+ 	void OnMapLoaded();
+ 
+ 	void DrawActor(UActor* actor, bool WireFrame, bool ClearZ);
+@@ -97,6 +98,7 @@ private:
+ 	void DrawTimedemoStats();
+ 	void DrawCollisionDebug();
+ 	void DrawTile(TextureInfo& texinfo, const Rectf& dest, const Rectf& src, const Rectf& clipBox, float Z, vec4 color, vec4 fog, uint32_t flags);
++	bool DrawFullWidthTile(TextureInfo& texinfo, const Rectf& dest, const Rectf& src, float Z, vec4 color, vec4 fog, uint32_t flags);
+ 
+ 	static Array<std::string> FindTextBlocks(const std::string& text);
+ 	void DrawTextBlockRange(float x, float y, const Array<std::string>& textBlocks, size_t start, size_t end, UFont* font, vec4 color, uint32_t polyflags, float spaceX);
+@@ -111,6 +113,7 @@ private:
+ 		int framesDrawn = 0;
+ 		uint64_t startFPSTime = 0;
+ 		SceneNode Frame;
++		SceneNode FullWidthFrame;
+ 	} Canvas;
+ 
+ 	// Unreal 227
+diff --git a/SurrealEngine/Render/VisibleBrush.cpp b/SurrealEngine/Render/VisibleBrush.cpp
+index 6950e0c3..e6703a80 100644
+--- a/SurrealEngine/Render/VisibleBrush.cpp
++++ b/SurrealEngine/Render/VisibleBrush.cpp
+@@ -49,6 +49,12 @@ bool VisibleBrush::Draw(VisibleFrame* frame, UActor* actor, bool translucentPass
+ bool VisibleBrush::DrawBrushPoly(VisibleFrame* frame, UModel* model, const Poly& poly, int pass, UMover* mover, bool translucentPass)
+ {
+ 	uint32_t PolyFlags = poly.PolyFlags;
++	if (poly.Texture)
++	{
++		PolyFlags |= poly.Texture->PolyFlags();
++		if (poly.Texture->bMasked())
++			PolyFlags |= PF_Masked;
++	}
+ 
+ 	if (!engine->getEditorMode() && PolyFlags & PolyFlags::PF_Invisible)
+ 		return false;
+diff --git a/SurrealEngine/Render/VisibleFrame.cpp b/SurrealEngine/Render/VisibleFrame.cpp
+index 25794987..630a68f6 100644
+--- a/SurrealEngine/Render/VisibleFrame.cpp
++++ b/SurrealEngine/Render/VisibleFrame.cpp
+@@ -187,7 +187,15 @@ void VisibleFrame::ProcessNodeSurface(BspNode* node, bool front)
+ 		texture = engine->LevelInfo->DefaultTexture();
+ 
+ 	if (surface.Material)
++	{
+ 		PolyFlags |= surface.Material->PolyFlags();
++		if (surface.Material->bMasked()) // some games (HP2) only set bMasked, not PF_Masked in PolyFlags
++			PolyFlags |= PF_Masked;
++	}
++
++	vec4 plane = { node->PlaneX, node->PlaneY, node->PlaneZ, -node->PlaneW };
++	if (dot(ViewLocation, plane) < 0.0f && (PolyFlags & (PF_TwoSided | PF_Portal | PF_FakeBackdrop)) == 0)
++		return;
+ 
+ 	VisibleNode info;
+ 	info.Node = node;
+diff --git a/SurrealEngine/Render/VisibleMesh.cpp b/SurrealEngine/Render/VisibleMesh.cpp
+index 7ce62c40..f621e88e 100644
+--- a/SurrealEngine/Render/VisibleMesh.cpp
++++ b/SurrealEngine/Render/VisibleMesh.cpp
+@@ -1,6 +1,8 @@
+ 
+ #include "Precomp.h"
+ #include "VisibleMesh.h"
++#include "SkeletalPose.h"
++#include <set>
+ #include "VisibleFrame.h"
+ #include "RenderSubsystem.h"
+ #include "RenderDevice/RenderDevice.h"
+@@ -24,11 +26,12 @@ bool VisibleMesh::DrawMesh(VisibleFrame* frame, UActor* actor, bool wireframe, b
+ 
+ 	// DrawDebugInfo(frame, actor);
+ 
+-	mat4 objectToWorld = mat4::translate(actor->Location() + actor->PrePivot()) * Coords::Rotation(actor->Rotation()).ToMatrix() * mat4::scale(actor->DrawScale());
+-	mat4 meshToWorld = objectToWorld * mesh->meshToObject;
++	mat4 objectToWorld = mat4::translate(actor->Location() + actor->PrePivot() + SkeletalMeshBaseOffset(actor, mesh)) * Coords::Rotation(actor->Rotation()).ToMatrix() * mat4::scale(actor->DrawScale());
++	mat4 mirror = SkeletalMeshMirror(mesh);
++	mat4 meshToWorld = objectToWorld * mirror * mesh->meshToObject;
+ 
+ 	// Note: using transpose seems to be wrong here
+-	mat3 meshNormalToWorld = mat3(Coords::Rotation(actor->Rotation()).ToMatrix() * Coords::Rotation(mesh->RotOrigin).ToMatrix());
++	mat3 meshNormalToWorld = mat3(Coords::Rotation(actor->Rotation()).ToMatrix() * mirror * Coords::Rotation(mesh->RotOrigin).ToMatrix());
+ 
+ 	bool needsTranslucentPass = DrawMeshAtLocation(frame, actor, actor, mesh, meshToWorld, meshNormalToWorld, actor->DrawScale(), translucentPass);
+ 
+@@ -57,6 +60,14 @@ bool VisibleMesh::DrawMesh(VisibleFrame* frame, UActor* actor, bool wireframe, b
+ 			mat3 weaponNormalToWorld = mat3::transpose(mat3(weaponMeshToWorld));
+ 			needsTranslucentPass = DrawMeshAtLocation(frame, weapon, actor, weaponMesh, weaponMeshToWorld, weaponNormalToWorld, weapon->ThirdPersonScale(), translucentPass) || needsTranslucentPass;
+ 		}
++		else if (weaponMesh && !weapon->bHidden() && engine->LaunchInfo.IsHarryPotter2() && UObject::TryCast<USkeletalMesh>(mesh) && pawn->HasProperty("WeaponLoc"))
++		{
++			// HP2 draws the wand at the pawn's weapon bone (see UActor::UpdateWeaponBone).
++			mat4 weaponRotation = Coords::Rotation(pawn->GetRotator("WeaponRot")).ToMatrix() * SkeletalMeshMirror(weaponMesh);
++			mat4 weaponMeshToWorld = mat4::translate(pawn->GetVector("WeaponLoc")) * weaponRotation * mat4::scale(weapon->ThirdPersonScale()) * weaponMesh->meshToObject;
++			mat3 weaponNormalToWorld = mat3(weaponRotation * Coords::Rotation(weaponMesh->RotOrigin).ToMatrix());
++			needsTranslucentPass = DrawMeshAtLocation(frame, weapon, actor, weaponMesh, weaponMeshToWorld, weaponNormalToWorld, weapon->ThirdPersonScale(), translucentPass) || needsTranslucentPass;
++		}
+ 	}
+ 
+ 	return needsTranslucentPass;
+@@ -558,7 +569,122 @@ bool VisibleMesh::DrawLodMeshFace(VisibleFrame* frame, UActor* actor, UActor* li
+ 
+ bool VisibleMesh::DrawSkeletalMesh(VisibleFrame* frame, UActor* actor, UActor* lightLocationActor, USkeletalMesh* mesh, const mat4& ObjectToWorld, const mat3& ObjectNormalToWorld, float scale, bool translucentPass)
+ {
+-	return DrawLodMesh(frame, actor, lightLocationActor, mesh, ObjectToWorld, ObjectNormalToWorld, scale, translucentPass);
++	if (mesh->RefSkeleton.empty() || mesh->LocalPoints.empty())
++		return DrawLodMesh(frame, actor, lightLocationActor, mesh, ObjectToWorld, ObjectNormalToWorld, scale, translucentPass);
++
++	static std::set<USkeletalMesh*> checkedMeshes;
++	if (getenv("UE1PAD_SKELETAL_CHECK") && checkedMeshes.insert(mesh).second)
++		SkeletalPose::LogReferencePoseCheck(mesh);
++
++	UActor* animSource = actor;
++	if (actor->bAnimByOwner() && actor->Owner())
++		animSource = actor->Owner();
++
++	SkeletalPose::ComputeActorPose(mesh, animSource, skeletalBones);
++	SkeletalPose::Skin(mesh, skeletalBones, skinnedPoints);
++
++	skinnedNormals.clear();
++	skinnedNormals.resize(skinnedPoints.size(), vec3(0.0f));
++	for (const MeshFace& face : mesh->Faces)
++	{
++		uint16_t v[3];
++		for (int i = 0; i < 3; i++)
++			v[i] = mesh->Wedges[face.Indices[i]].Vertex;
++		if (v[0] >= skinnedPoints.size() || v[1] >= skinnedPoints.size() || v[2] >= skinnedPoints.size())
++			continue;
++		vec3 n = cross(skinnedPoints[v[1]] - skinnedPoints[v[0]], skinnedPoints[v[2]] - skinnedPoints[v[0]]);
++		for (int i = 0; i < 3; i++)
++			skinnedNormals[v[i]] += n;
++	}
++	for (vec3& n : skinnedNormals)
++	{
++		float len = length(n);
++		n = len > 0.0f ? n / len : vec3(0.0f, 0.0f, 1.0f);
++	}
++
++	SetupLodMeshTextures(actor, mesh);
++	return DrawSkinnedFaces(frame, actor, lightLocationActor, mesh, ObjectToWorld, ObjectNormalToWorld, scale, translucentPass);
++}
++
++bool VisibleMesh::DrawSkinnedFaces(VisibleFrame* frame, UActor* actor, UActor* lightLocationActor, USkeletalMesh* mesh, const mat4& ObjectToWorld, const mat3& ObjectNormalToWorld, float scale, bool translucentPass)
++{
++	auto lightsys = &engine->Level->Light;
++
++	uint32_t polyFlags = 0;
++	switch (actor->Style())
++	{
++	default: break;
++	case STY_Masked: polyFlags |= PF_Masked; break;
++	case STY_Translucent: polyFlags |= PF_Translucent; break;
++	case STY_Modulated: polyFlags |= PF_Modulated; break;
++	}
++	if (actor->bNoSmooth()) polyFlags |= PF_NoSmooth;
++	if (actor->bSelected()) polyFlags |= PF_Selected;
++	if (actor->bMeshEnviroMap()) polyFlags |= PF_Environment;
++	if (actor->bUnlit() || actor->Region().ZoneNumber == 0) polyFlags |= PF_Unlit;
++
++	UZoneInfo* zoneActor = engine->GetZoneActor(actor->Region().ZoneNumber);
++
++	VertexLight vertexLight;
++	lightsys->InitVertexLight(vertexLight, lightLocationActor, zoneActor, vec4((ObjectToWorld * vec4(mesh->BoundingSphere.xyz(), 1.0f)).xyz(), mesh->BoundingSphere.w * scale));
++
++	bool needTranslucentPass = false;
++	GouraudVertex vertices[3];
++	for (const MeshFace& face : mesh->Faces)
++	{
++		if (face.MaterialIndex >= mesh->Materials.size())
++			continue;
++
++		const MeshMaterial& material = mesh->Materials[face.MaterialIndex];
++		if (material.PolyFlags & PF_Invisible)
++			continue;
++
++		uint32_t renderflags = material.PolyFlags | polyFlags;
++		UTexture* tex = (renderflags & PF_Environment) ? engine->render->Mesh.envmap : engine->render->Mesh.textures[material.TextureIndex];
++		if (!tex)
++			continue;
++
++		bool isTranslucent = (renderflags & (PF_Translucent | PF_Modulated | PF_Highlighted)) != 0;
++		if (isTranslucent != translucentPass)
++		{
++			needTranslucentPass = needTranslucentPass || isTranslucent;
++			continue;
++		}
++
++		engine->render->UpdateTexture(tex);
++		TextureInfo texinfo;
++		engine->render->UpdateTextureInfo(texinfo, tex);
++
++		float uscale = (texinfo.Texture ? texinfo.Texture->UsedMipmaps.front().Width : 256) * (1.0f / 255.0f);
++		float vscale = (texinfo.Texture ? texinfo.Texture->UsedMipmaps.front().Height : 256) * (1.0f / 255.0f);
++
++		bool valid = true;
++		vec3 normals[3];
++		for (int i = 0; i < 3; i++)
++		{
++			const MeshWedge& wedge = mesh->Wedges[face.Indices[i]];
++			if (wedge.Vertex >= skinnedPoints.size())
++			{
++				valid = false;
++				break;
++			}
++			vertices[i].Point = (ObjectToWorld * vec4(skinnedPoints[wedge.Vertex], 1.0f)).xyz();
++			vertices[i].UV = { wedge.U * uscale, wedge.V * vscale };
++			normals[i] = normalize(ObjectNormalToWorld * skinnedNormals[wedge.Vertex]);
++		}
++		if (!valid)
++			continue;
++
++		for (int i = 0; i < 3; i++)
++		{
++			vertices[i].Light = vertexLight.GetVertexLight(vertices[i].Point, normals[i], !!(renderflags & PF_Unlit), !!(renderflags & PF_TwoSided));
++			vertices[i].Fog = vertexLight.GetVertexFog(vertices[i].Point);
++		}
++
++		frame->Device->DrawGouraudPolygon(texinfo, vertices, 3, renderflags | PF_RenderFog);
++	}
++
++	return needTranslucentPass;
+ }
+ 
+ bool VisibleMesh::DrawMeshDX(VisibleFrame* frame, UActor* actor, UActor* lightLocationActor, UMesh* mesh, const mat4& ObjectToWorld, const mat3& ObjectNormalToWorld, float scale, bool translucentPass)
+diff --git a/SurrealEngine/Render/VisibleMesh.h b/SurrealEngine/Render/VisibleMesh.h
+index e182fab5..5f3195df 100644
+--- a/SurrealEngine/Render/VisibleMesh.h
++++ b/SurrealEngine/Render/VisibleMesh.h
+@@ -31,9 +31,13 @@ private:
+ 	bool DrawLodMeshFace(VisibleFrame* frame, UActor* actor, UActor* lightLocationActor, ULodMesh* mesh, const Array<MeshFace>& faces, const mat4& ObjectToWorld, const mat3& ObjectNormalToWorld, float scale, int baseVertexOffset, const int* vertexOffsets, float t0, float t1, bool translucentPass);
+ 	bool DrawLodMeshFaceDX(VisibleFrame* frame, UActor* actor, UActor* lightLocationActor, ULodMesh* mesh, const Array<MeshFace>& faces, const mat4& ObjectToWorld, const mat3& ObjectNormalToWorld, float scale, int baseVertexOffset, const int* vertexOffsets, float t0, float t1, bool translucentPass, BlendInfo* blends, int blendCount);
+ 	bool DrawSkeletalMesh(VisibleFrame* frame, UActor* actor, UActor* lightLocationActor, USkeletalMesh* mesh, const mat4& ObjectToWorld, const mat3& ObjectNormalToWorld, float scale, bool translucentPass);
++	bool DrawSkinnedFaces(VisibleFrame* frame, UActor* actor, UActor* lightLocationActor, USkeletalMesh* mesh, const mat4& ObjectToWorld, const mat3& ObjectNormalToWorld, float scale, bool translucentPass);
+ 	void SetupMeshTextures(UActor* actor, UMesh* mesh);
+ 	void SetupLodMeshTextures(UActor* actor, ULodMesh* mesh);
+ 	void FindAttachmentPoints(ULodMesh* mesh, const mat4& ObjectToWorld, const int* vertexOffsets, float t0, float t1);
+ 
+ 	Array<vec3> attachmentTris;
++	Array<mat4> skeletalBones;
++	Array<vec3> skinnedPoints;
++	Array<vec3> skinnedNormals;
+ };
+diff --git a/SurrealEngine/RenderDevice/Vulkan/VulkanRenderDevice.cpp b/SurrealEngine/RenderDevice/Vulkan/VulkanRenderDevice.cpp
+index 06849f92..12c57416 100644
+--- a/SurrealEngine/RenderDevice/Vulkan/VulkanRenderDevice.cpp
++++ b/SurrealEngine/RenderDevice/Vulkan/VulkanRenderDevice.cpp
+@@ -271,7 +271,9 @@ void VulkanRenderDevice::Unlock(bool Blit)
+ 	int windowWidth = Viewport->GetNativePixelWidth();
+ 	int windowHeight = Viewport->GetNativePixelHeight();
+ 
+-	SubmitAndWait(Blit ? true : false, windowWidth, windowHeight, Viewport->IsFullscreen());
++	// UE1PAD_HEADLESS skips presenting: a hidden or locked macOS window blocks nextDrawable for ~1s per frame.
++	static const bool headless = getenv("UE1PAD_HEADLESS") != nullptr;
++	SubmitAndWait(Blit && !headless, windowWidth, windowHeight, Viewport->IsFullscreen());
+ 
+ 	Batch.Pipeline = nullptr;
+ 
+diff --git a/SurrealEngine/VM/Bytecode.cpp b/SurrealEngine/VM/Bytecode.cpp
+index 5ef79b40..6d9daf3a 100644
+--- a/SurrealEngine/VM/Bytecode.cpp
++++ b/SurrealEngine/VM/Bytecode.cpp
+@@ -97,7 +97,7 @@ Expression* Bytecode::ReadToken(BytecodeStream* stream, int depth)
+ 		}
+ 		return expr;
+ 	}
+-	else if (token == ExprToken::DynArrayToInt_HP1 && engine->LaunchInfo.IsHarryPotter1())
++	else if (token == ExprToken::DynArrayToInt_HP1 && engine->LaunchInfo.IsHarryPotter())
+ 	{
+ 		DynArrayToIntExpression* expr = Create<DynArrayToIntExpression>(exproffset);
+ 		expr->Value = ReadToken(stream, depth);
+diff --git a/SurrealEngine/VM/ExpressionValue.h b/SurrealEngine/VM/ExpressionValue.h
+index c316914e..81db2a34 100644
+--- a/SurrealEngine/VM/ExpressionValue.h
++++ b/SurrealEngine/VM/ExpressionValue.h
+@@ -474,6 +474,11 @@ inline void ExpressionValue::Load()
+ 	}
+ }
+ 
++inline bool EqualsIgnoreCase(const std::string& a, const std::string& b)
++{
++	return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) { return std::tolower((unsigned char)x) == std::tolower((unsigned char)y); });
++}
++
+ inline bool ExpressionValue::IsEqual(const ExpressionValue& value) const
+ {
+ 	switch (Type)
+@@ -487,7 +492,7 @@ inline bool ExpressionValue::IsEqual(const ExpressionValue& value) const
+ 	case ExpressionValueType::ValueObject: return ToObject() == value.ToObject();
+ 	case ExpressionValueType::ValueVector: return ToVector() == value.ToVector();
+ 	case ExpressionValueType::ValueRotator: return ToRotator() == value.ToRotator();
+-	case ExpressionValueType::ValueString: return ToString() == value.ToString();
++	case ExpressionValueType::ValueString: return EqualsIgnoreCase(ToString(), value.ToString()); // UE1 FString equality uses appStricmp
+ 	case ExpressionValueType::ValueName: return ToName() == value.ToName();
+ 	case ExpressionValueType::ValueColor: return ToColor() == value.ToColor();
+ 	case ExpressionValueType::ValueStruct:
+diff --git a/SurrealEngine/VM/Frame.cpp b/SurrealEngine/VM/Frame.cpp
+index 456f993e..a9d06b36 100644
+--- a/SurrealEngine/VM/Frame.cpp
++++ b/SurrealEngine/VM/Frame.cpp
+@@ -1,5 +1,6 @@
+ 
+ #include "Precomp.h"
++#include <set>
+ #include "Frame.h"
+ #include "Bytecode.h"
+ #include "ExpressionEvaluator.h"
+@@ -318,6 +319,16 @@ ExpressionValue Frame::Call(UFunction* func, UObject* instance, const ArrayView<
+ 
+ 	TraceCall(func, instance, args);
+ 
++	static const char* traceCalls = getenv("UE1PAD_TRACE_CALLS");
++	if (traceCalls)
++	{
++		std::string list = std::string(",") + traceCalls + ",";
++		std::string qualified = UObject::GetUClassName(instance).ToString() + "." + func->Name.ToString();
++		std::string classWildcard = "," + UObject::GetUClassName(instance).ToString() + ".*,";
++		if (list.find("," + func->Name.ToString() + ",") != std::string::npos || list.find("," + qualified + ",") != std::string::npos || list.find(classWildcard) != std::string::npos)
++			LogMessage("call " + UObject::GetUClassName(instance).ToString() + "." + (func->StructParent ? func->StructParent->Name.ToString() + "." : std::string()) + func->Name.ToString() + " on " + instance->Name.ToString() + (instance->IsEventEnabled(func->Name) ? "" : " (disabled)"));
++	}
++
+ 	if (!instance->IsEventEnabled(func->Name))
+ 	{
+ 		return ExpressionValue::NothingValue();
+@@ -415,6 +426,14 @@ ExpressionValue Frame::CallNative(UFunction* func, UObject* instance, const Arra
+ 	else
+ 		callback = &NativeFunctions::NativeByName[{ func->Name, func->NativeStruct->Name }];
+ 
++	if (callback && !*callback)
++	{
++		static std::set<UFunction*> reported;
++		if (reported.insert(func).second)
++			LogMessage("Unimplemented native " + func->NativeStruct->Name.ToString() + "." + func->Name.ToString() + " (index " + std::to_string(func->NativeFuncIndex) + ")");
++		return ExpressionValue::NothingValue();
++	}
++
+ 	if (callback)
+ 	{
+ 		try
+@@ -520,8 +539,7 @@ ExpressionEvalResult Frame::Run()
+ 
+ 		if (instructionsRetired >= maxInstructions)
+ 		{
+-			LogMessage("Too many VM instructions executed in a single tick");
+-			Break();
++			ThrowException("Too many VM instructions executed in a single tick (statement " + std::to_string(curStatementIndex) + ")");
+ 		}
+ 		else if ((RunState == FrameRunState::StepOver || RunState == FrameRunState::StepInto) && StepFrame == this)
+ 		{
+diff --git a/SurrealEngine/Native/NHarryPotter2.cpp b/SurrealEngine/Native/NHarryPotter2.cpp
+new file mode 100644
+index 00000000..4916da94
+--- /dev/null
++++ b/SurrealEngine/Native/NHarryPotter2.cpp
+@@ -0,0 +1,176 @@
++#include "Precomp.h"
++#include "NHarryPotter2.h"
++#include "VM/NativeFunc.h"
++#include "Engine.h"
++#include "GameWindow.h"
++#include "Packages/Engine/Actors/UActor.h"
++#include "Packages/Core/UClass.h"
++#include "Packages/Engine/Resources/Level/UModel.h"
++#include "Packages/Engine/Resources/Level/ULevel.h"
++#include "Utils/Logger.h"
++#include "Utils/File.h"
++#include "Audio/AudioSource.h"
++#include "Packages/Engine/Subsystems/USurrealAudioDevice.h"
++#include <filesystem>
++
++namespace fs = std::filesystem;
++
++void NHarryPotter2::RegisterFunctions()
++{
++	RegisterVMNativeFunc_6("Actor", "CreateAnimChannel", &NHarryPotter2::CreateAnimChannel, 265);
++	RegisterVMNativeFunc_3("Actor", "PlayMusic", &NHarryPotter2::PlayMusic, 0);
++	RegisterVMNativeFunc_2("Actor", "StopMusic", &NHarryPotter2::StopMusic, 0);
++	RegisterVMNativeFunc_1("Actor", "StopAllMusic", &NHarryPotter2::StopAllMusic, 0);
++	RegisterVMNativeFunc_5("Actor", "TraceTexture", &NHarryPotter2::TraceTexture, 285);
++	RegisterVMNativeFunc_2("Actor", "BoneRot", &NHarryPotter2::BoneRot, 328);
++	RegisterVMNativeFunc_1("Actor", "IsSoftwareRendering", &NHarryPotter2::IsSoftwareRendering, 329);
++	RegisterVMNativeFunc_2("Actor", "GetCurrentKeyState", &NHarryPotter2::GetCurrentKeyState, 330);
++	RegisterVMNativeFunc_1("Actor", "SaveGameExists", &NHarryPotter2::SaveGameExists, 3972);
++	RegisterVMNativeFunc_2("Wind", "GetWind", &NHarryPotter2::GetWind, 425);
++	RegisterVMNativeFunc_3("Gesture", "CompareGesturePoint", &NHarryPotter2::CompareGesturePoint, 427);
++	RegisterVMNativeFunc_1("ParticleFX", "NumParticles", &NHarryPotter2::NumParticles, 431);
++	RegisterVMNativeFunc_3("ParticleFX", "AddParticle", &NHarryPotter2::AddParticle, 432);
++	RegisterVMNativeFunc_2("ParticleFX", "RecomputeDeltas", &NHarryPotter2::RecomputeDeltas, 435);
++
++	// These take a dynamic array or struct parameter; until implemented they only produce the return value.
++	NativeFunctions::RegisterHandler("Gesture", "CompareGesture", 426, [](UObject*, ExpressionValue* Args)
++	{
++		LogUnimplemented("Gesture.CompareGesture");
++		Args[2].ToType<float&>() = 0.0f;
++	});
++	NativeFunctions::RegisterHandler("ParticleFX", "GetParticleParams", 433, [](UObject*, ExpressionValue* Args)
++	{
++		LogUnimplemented("ParticleFX.GetParticleParams");
++		Args[2].ToType<BitfieldBool&>() = false;
++	});
++	NativeFunctions::RegisterHandler("ParticleFX", "SetParticleParams", 434, [](UObject*, ExpressionValue* Args)
++	{
++		LogUnimplemented("ParticleFX.SetParticleParams");
++		Args[2].ToType<BitfieldBool&>() = false;
++	});
++}
++
++void NHarryPotter2::CreateAnimChannel(UObject* Self, UObject* NewClass, uint8_t Type, const NameString& RootBone, std::optional<bool> bTransient, std::optional<bool> bNotReplaceable, UObject*& ReturnValue)
++{
++	ReturnValue = UObject::Cast<UActor>(Self)->CreateAnimChannel(UObject::Cast<UClass>(NewClass), (EAnimType)Type, RootBone, bTransient.value_or(false));
++}
++
++static std::string FindMusicFile(const std::string& song)
++{
++	fs::path musicDir = fs::path(engine->LaunchInfo.gameRootFolder) / "Music";
++	std::string wanted = song;
++	if (fs::path(wanted).extension().empty())
++		wanted += ".ogg";
++	std::error_code ec;
++	for (const auto& entry : fs::directory_iterator(musicDir, ec))
++	{
++		std::string name = entry.path().filename().string();
++		if (name.size() == wanted.size() && std::equal(name.begin(), name.end(), wanted.begin(), [](char a, char b) { return std::tolower((unsigned char)a) == std::tolower((unsigned char)b); }))
++			return entry.path().string();
++	}
++	return {};
++}
++
++static int currentMusicHandle = 0;
++
++void NHarryPotter2::PlayMusic(UObject* Self, const std::string& Song, float FadeInTime, int& ReturnValue)
++{
++	static int nextHandle = 1;
++	ReturnValue = 0;
++	if (Song.empty() || !engine->audiodev)
++		return;
++
++	std::string path = FindMusicFile(Song);
++	if (path.empty())
++	{
++		LogMessage("PlayMusic: no music file for '" + Song + "'");
++		return;
++	}
++
++	LogMessage("PlayMusic: '" + Song + "' -> " + path);
++	engine->audiodev->PlayMusic(AudioSource::CreateOgg(File::read_all_bytes(path), true));
++	ReturnValue = currentMusicHandle = nextHandle++;
++}
++
++// Only one song plays at a time; stopping a handle that is no longer current must not cut off the new song.
++void NHarryPotter2::StopMusic(UObject* Self, int SongHandle, float FadeOutTime)
++{
++	if (engine->audiodev && SongHandle != 0 && SongHandle == currentMusicHandle)
++	{
++		engine->audiodev->StopMusic();
++		currentMusicHandle = 0;
++	}
++}
++
++void NHarryPotter2::StopAllMusic(UObject* Self, float FadeOutTime)
++{
++	if (engine->audiodev)
++		engine->audiodev->StopMusic();
++	currentMusicHandle = 0;
++}
++
++void NHarryPotter2::TraceTexture(UObject* Self, const vec3& TraceEnd, const vec3& TraceStart, int& Flags, std::optional<bool> bTraceDecals, UObject*& ReturnValue)
++{
++	ReturnValue = nullptr;
++	Flags = 0;
++	for (const auto& hit : engine->Level->Collision.Trace(TraceStart, TraceEnd, 0.0f, 0.0f, false, true, false))
++	{
++		if (!hit.Node)
++			continue;
++		const BspSurface& surf = engine->Level->Model->Surfaces[hit.Node->Surf];
++		ReturnValue = surf.Material;
++		Flags = (int)surf.PolyFlags;
++		return;
++	}
++}
++
++void NHarryPotter2::BoneRot(UObject* Self, const NameString& Bone, Rotator& ReturnValue)
++{
++	ReturnValue = UObject::Cast<UActor>(Self)->BoneRot(Bone);
++}
++
++void NHarryPotter2::IsSoftwareRendering(UObject* Self, BitfieldBool& ReturnValue)
++{
++	ReturnValue = false;
++}
++
++void NHarryPotter2::GetCurrentKeyState(UObject* Self, uint8_t Key, BitfieldBool& ReturnValue)
++{
++	ReturnValue = engine->window && engine->window->GetKeyState((EInputKey)Key);
++}
++
++void NHarryPotter2::SaveGameExists(UObject* Self, BitfieldBool& ReturnValue)
++{
++	LogUnimplemented("Actor.SaveGameExists");
++	ReturnValue = false;
++}
++
++void NHarryPotter2::GetWind(UObject* Self, const vec3& Loc, vec3& ReturnValue)
++{
++	LogUnimplemented("Wind.GetWind");
++	ReturnValue = vec3(0.0f);
++}
++
++void NHarryPotter2::CompareGesturePoint(UObject* Self, const vec3& InMousePoint, float Accuracy, float& ReturnValue)
++{
++	LogUnimplemented("Gesture.CompareGesturePoint");
++	ReturnValue = 0.0f;
++}
++
++void NHarryPotter2::NumParticles(UObject* Self, int& ReturnValue)
++{
++	LogUnimplemented("ParticleFX.NumParticles");
++	ReturnValue = 0;
++}
++
++void NHarryPotter2::AddParticle(UObject* Self, int Id, const vec3& Loc, BitfieldBool& ReturnValue)
++{
++	LogUnimplemented("ParticleFX.AddParticle");
++	ReturnValue = false;
++}
++
++void NHarryPotter2::RecomputeDeltas(UObject* Self, int Id, BitfieldBool& ReturnValue)
++{
++	LogUnimplemented("ParticleFX.RecomputeDeltas");
++	ReturnValue = false;
++}
+diff --git a/SurrealEngine/Native/NHarryPotter2.h b/SurrealEngine/Native/NHarryPotter2.h
+new file mode 100644
+index 00000000..268c52c4
+--- /dev/null
++++ b/SurrealEngine/Native/NHarryPotter2.h
+@@ -0,0 +1,25 @@
++#pragma once
++
++#include "Packages/Core/UObject.h"
++
++// Natives that exist only in Harry Potter and the Chamber of Secrets (KnowWonder UE1 build 433).
++class NHarryPotter2
++{
++public:
++	static void RegisterFunctions();
++
++	static void CreateAnimChannel(UObject* Self, UObject* NewClass, uint8_t Type, const NameString& RootBone, std::optional<bool> bTransient, std::optional<bool> bNotReplaceable, UObject*& ReturnValue);
++	static void PlayMusic(UObject* Self, const std::string& Song, float FadeInTime, int& ReturnValue);
++	static void StopMusic(UObject* Self, int SongHandle, float FadeOutTime);
++	static void StopAllMusic(UObject* Self, float FadeOutTime);
++	static void TraceTexture(UObject* Self, const vec3& TraceEnd, const vec3& TraceStart, int& Flags, std::optional<bool> bTraceDecals, UObject*& ReturnValue);
++	static void BoneRot(UObject* Self, const NameString& Bone, Rotator& ReturnValue);
++	static void IsSoftwareRendering(UObject* Self, BitfieldBool& ReturnValue);
++	static void GetCurrentKeyState(UObject* Self, uint8_t Key, BitfieldBool& ReturnValue);
++	static void SaveGameExists(UObject* Self, BitfieldBool& ReturnValue);
++	static void GetWind(UObject* Self, const vec3& Loc, vec3& ReturnValue);
++	static void CompareGesturePoint(UObject* Self, const vec3& InMousePoint, float Accuracy, float& ReturnValue);
++	static void NumParticles(UObject* Self, int& ReturnValue);
++	static void AddParticle(UObject* Self, int Id, const vec3& Loc, BitfieldBool& ReturnValue);
++	static void RecomputeDeltas(UObject* Self, int Id, BitfieldBool& ReturnValue);
++};
+diff --git a/SurrealEngine/Render/SkeletalPose.cpp b/SurrealEngine/Render/SkeletalPose.cpp
+new file mode 100644
+index 00000000..f595b2ac
+--- /dev/null
++++ b/SurrealEngine/Render/SkeletalPose.cpp
+@@ -0,0 +1,346 @@
++#include "Precomp.h"
++#include "SkeletalPose.h"
++#include "Engine.h"
++#include "Packages/Engine/Actors/UActor.h"
++#include "Packages/Engine/Resources/Mesh/USkeletalMesh.h"
++#include "Packages/Engine/Resources/Mesh/UAnimation.h"
++#include "Utils/Logger.h"
++#include <unordered_map>
++
++namespace
++{
++	// Which quaternion convention the bone orientations use. Chosen from the reference pose check.
++	enum class QuatConvention { Direct, Conjugate, RootDirectOthersConjugate, RootConjugateOthersDirect };
++	QuatConvention convention = QuatConvention::Conjugate;
++
++	quaternion Conjugate(const quaternion& q) { return quaternion(-q.x, -q.y, -q.z, q.w); }
++
++	mat4 BoneLocal(const quaternion& orientation, const vec3& position, bool isRoot, QuatConvention conv)
++	{
++		bool conj = conv == QuatConvention::Conjugate ||
++			(conv == QuatConvention::RootDirectOthersConjugate && !isRoot) ||
++			(conv == QuatConvention::RootConjugateOthersDirect && isRoot);
++		quaternion q = normalize(conj ? Conjugate(orientation) : orientation);
++		return mat4::translate(position) * mat4::quaternion(q.x, q.y, q.z, q.w);
++	}
++
++	void BuildHierarchy(USkeletalMesh* mesh, const Array<quaternion>& rotations, const Array<vec3>& positions, QuatConvention conv, Array<mat4>& boneToMesh)
++	{
++		size_t count = mesh->RefSkeleton.size();
++		boneToMesh.resize(count);
++		for (size_t i = 0; i < count; i++)
++		{
++			uint32_t parent = mesh->RefSkeleton[i].ParentIndex;
++			bool isRoot = (i == 0 || parent == i || parent >= i);
++			mat4 local = BoneLocal(rotations[i], positions[i], isRoot, conv);
++			boneToMesh[i] = isRoot ? local : boneToMesh[parent] * local;
++		}
++	}
++
++	const Array<int>& TrackForMeshBone(USkeletalMesh* mesh, UAnimation* anim)
++	{
++		static std::unordered_map<const void*, Array<int>> cache;
++		auto key = (const void*)((uintptr_t)mesh ^ ((uintptr_t)anim << 1));
++		auto it = cache.find(key);
++		if (it != cache.end())
++			return it->second;
++
++		Array<int> map(mesh->RefSkeleton.size(), -1);
++		for (size_t i = 0; i < mesh->RefSkeleton.size(); i++)
++		{
++			for (size_t j = 0; j < anim->RefBones.size(); j++)
++			{
++				if (anim->RefBones[j].Name == mesh->RefSkeleton[i].Name)
++				{
++					map[i] = (int)j;
++					break;
++				}
++			}
++		}
++		return cache[key] = std::move(map);
++	}
++
++	void EvaluateTrack(const AnimTrack& track, float time, quaternion& rotation, vec3& position)
++	{
++		size_t count = track.KeyQuat.size();
++		if (count == 0)
++			return;
++
++		size_t key = 0;
++		float alpha = 0.0f;
++		if (track.KeyTime.size() == count && count > 1 && time > track.KeyTime[0])
++		{
++			while (key + 1 < count && track.KeyTime[key + 1] <= time)
++				key++;
++			if (key + 1 < count)
++			{
++				float span = track.KeyTime[key + 1] - track.KeyTime[key];
++				alpha = span > 0.0f ? (time - track.KeyTime[key]) / span : 0.0f;
++			}
++		}
++
++		size_t next = std::min(key + 1, count - 1);
++		rotation = slerp(track.KeyQuat[key], track.KeyQuat[next], alpha);
++
++		if (track.KeyPos.size() == 1)
++			position = track.KeyPos[0];
++		else if (track.KeyPos.size() == count)
++			position = mix(track.KeyPos[key], track.KeyPos[next], alpha);
++	}
++}
++
++mat4 SkeletalMeshMirror(UMesh* mesh)
++{
++	if (!engine->LaunchInfo.IsHarryPotter2() || !UObject::TryCast<USkeletalMesh>(mesh))
++		return mat4::identity();
++	return mat4::scale(vec3(1.0f, -1.0f, 1.0f));
++}
++
++vec3 SkeletalMeshBaseOffset(UActor* actor, UMesh* mesh)
++{
++	if (!engine->LaunchInfo.IsHarryPotter2() || !UObject::TryCast<USkeletalMesh>(mesh))
++		return vec3(0.0f);
++	return vec3(0.0f, 0.0f, -actor->CollisionHeight());
++}
++
++namespace
++{
++	// UE1 tweens run AnimFrame from -1 up to 0 while blending from the previous pose into the new
++	// sequence's first frame. Keep each actor's last displayed local pose to blend from.
++	struct ActorPoseHistory
++	{
++		USkeletalMesh* mesh = nullptr;
++		uint32_t tweenSerial = 0;
++		Array<quaternion> rotations;
++		Array<vec3> positions;
++		Array<quaternion> fromRotations;
++		Array<vec3> fromPositions;
++	};
++
++	std::unordered_map<UActor*, ActorPoseHistory> poseHistory;
++
++	ActorPoseHistory& GetPoseHistory(USkeletalMesh* mesh, UActor* animSource)
++	{
++		ActorPoseHistory& h = poseHistory[animSource];
++		if (h.mesh != mesh)
++		{
++			h = ActorPoseHistory();
++			h.mesh = mesh;
++		}
++		return h;
++	}
++
++	void RememberPose(USkeletalMesh* mesh, UActor* animSource, const Array<quaternion>& rotations, const Array<vec3>& positions)
++	{
++		ActorPoseHistory& h = GetPoseHistory(mesh, animSource);
++		h.rotations = rotations;
++		h.positions = positions;
++	}
++
++	// Blends from the last remembered pose while AnimFrame runs from -1 to 0.
++	void ApplyTween(USkeletalMesh* mesh, UActor* animSource, Array<quaternion>& rotations, Array<vec3>& positions)
++	{
++		ActorPoseHistory& h = GetPoseHistory(mesh, animSource);
++		if (h.rotations.size() != rotations.size())
++			return;
++
++		if (h.tweenSerial != animSource->SkeletalTween.serial)
++		{
++			h.tweenSerial = animSource->SkeletalTween.serial;
++			h.fromRotations = h.rotations;
++			h.fromPositions = h.positions;
++		}
++
++		float alpha = animSource->SkeletalTween.alpha;
++		if (alpha >= 1.0f || h.fromRotations.size() != rotations.size())
++			return;
++		for (size_t i = 0; i < rotations.size(); i++)
++		{
++			rotations[i] = slerp(h.fromRotations[i], rotations[i], alpha);
++			positions[i] = mix(h.fromPositions[i], positions[i], alpha);
++		}
++	}
++
++	int FindMove(UAnimation* anim, const NameString& seqName)
++	{
++		for (size_t i = 0; i < anim->AnimSeqs.size() && i < anim->Moves.size(); i++)
++		{
++			if (anim->AnimSeqs[i].Name == seqName)
++				return (int)i;
++		}
++		return -1;
++	}
++
++	void EvaluateMove(USkeletalMesh* mesh, UAnimation* anim, UActor* animSource, Array<quaternion>& rotations, Array<vec3>& positions)
++	{
++		int moveIndex = FindMove(anim, animSource->AnimSequence());
++		float frame = std::max(animSource->AnimFrame(), 0.0f);
++
++		// Props ask for sequences their mesh lacks (harrybed plays 'Fighter', the Whomping Willow 'Idle'). Their
++		// rest pose is the first frame of their first sequence, not the bind pose, and it must not animate.
++		if (moveIndex < 0)
++		{
++			if (anim->AnimSeqs.empty() || anim->Moves.empty())
++				return;
++			moveIndex = 0;
++			frame = 0.0f;
++		}
++
++		const AnimMove& move = anim->Moves[moveIndex];
++		float time = frame * move.TrackTime;
++		const Array<int>& trackForBone = TrackForMeshBone(mesh, anim);
++		for (size_t i = 0; i < trackForBone.size(); i++)
++		{
++			int track = trackForBone[i];
++			if (track >= 0 && (size_t)track < move.AnimTracks.size())
++				EvaluateTrack(move.AnimTracks[track], time, rotations[i], positions[i]);
++		}
++	}
++
++	bool IsInSubtree(USkeletalMesh* mesh, size_t bone, int root)
++	{
++		for (size_t i = bone, depth = 0; depth <= mesh->RefSkeleton.size(); depth++)
++		{
++			if ((int)i == root)
++				return true;
++			uint32_t parent = mesh->RefSkeleton[i].ParentIndex;
++			if (i == 0 || parent >= i)
++				return false;
++			i = parent;
++		}
++		return false;
++	}
++
++	// HP2 animation channels (see UActor::CreateAnimChannel) override the bones under their root bone
++	// with their own animation, tweening in from whatever the bones showed before.
++	void ApplyAnimChannels(USkeletalMesh* mesh, UAnimation* anim, UActor* owner, Array<quaternion>& rotations, Array<vec3>& positions)
++	{
++		for (UActor* channel : owner->ChildActors)
++		{
++			if (!channel || !channel->AnimChannel.isChannel || channel->bDeleteMe())
++				continue;
++
++			if (!channel->AnimChannel.active || channel->AnimSequence().IsNone())
++			{
++				poseHistory.erase(channel);
++				continue;
++			}
++
++			int root = SkeletalPose::FindBone(mesh, channel->AnimChannel.rootBone);
++			if (root < 0)
++				continue;
++
++			if (poseHistory.find(channel) == poseHistory.end())
++				RememberPose(mesh, channel, rotations, positions);
++
++			Array<quaternion> channelRotations = rotations;
++			Array<vec3> channelPositions = positions;
++			EvaluateMove(mesh, anim, channel, channelRotations, channelPositions);
++			ApplyTween(mesh, channel, channelRotations, channelPositions);
++			RememberPose(mesh, channel, channelRotations, channelPositions);
++
++			for (size_t i = 0; i < rotations.size(); i++)
++			{
++				if (IsInSubtree(mesh, i, root))
++				{
++					rotations[i] = channelRotations[i];
++					positions[i] = channelPositions[i];
++				}
++			}
++		}
++	}
++}
++
++namespace SkeletalPose
++{
++	void ComputeReferencePose(USkeletalMesh* mesh, Array<mat4>& boneToMesh)
++	{
++		Array<quaternion> rotations;
++		Array<vec3> positions;
++		for (const RefSkeletonBone& bone : mesh->RefSkeleton)
++		{
++			rotations.push_back(bone.Orientation);
++			positions.push_back(bone.Position);
++		}
++		BuildHierarchy(mesh, rotations, positions, convention, boneToMesh);
++	}
++
++	bool ComputeActorPose(USkeletalMesh* mesh, UActor* animSource, Array<mat4>& boneToMesh)
++	{
++		UAnimation* anim = mesh->DefaultAnimation;
++		if (!anim || anim->Moves.empty())
++		{
++			ComputeReferencePose(mesh, boneToMesh);
++			return true;
++		}
++
++		Array<quaternion> rotations;
++		Array<vec3> positions;
++		for (const RefSkeletonBone& bone : mesh->RefSkeleton)
++		{
++			rotations.push_back(bone.Orientation);
++			positions.push_back(bone.Position);
++		}
++
++		EvaluateMove(mesh, anim, animSource, rotations, positions);
++		ApplyTween(mesh, animSource, rotations, positions);
++		ApplyAnimChannels(mesh, anim, animSource, rotations, positions);
++		RememberPose(mesh, animSource, rotations, positions);
++		BuildHierarchy(mesh, rotations, positions, convention, boneToMesh);
++		return true;
++	}
++
++	void Skin(USkeletalMesh* mesh, const Array<mat4>& boneToMesh, Array<vec3>& points)
++	{
++		points.clear();
++		points.resize(mesh->Points.size(), vec3(0.0f));
++		size_t boneCount = std::min(mesh->BoneWeightIndices.size(), boneToMesh.size());
++		for (size_t bone = 0; bone < boneCount; bone++)
++		{
++			const BoneWeightIndex& range = mesh->BoneWeightIndices[bone];
++			const mat4& m = boneToMesh[bone];
++			for (uint32_t k = range.WeightIndex; k < (uint32_t)range.WeightIndex + range.Number && k < mesh->BoneWeights.size(); k++)
++			{
++				const BoneWeight& w = mesh->BoneWeights[k];
++				if (w.PointIndex < points.size())
++					points[w.PointIndex] += (m * vec4(mesh->LocalPoints[k], 1.0f)).xyz() * (w.BoneWeight / 65535.0f);
++			}
++		}
++	}
++
++	int FindBone(USkeletalMesh* mesh, const NameString& name)
++	{
++		for (size_t i = 0; i < mesh->RefSkeleton.size(); i++)
++		{
++			if (mesh->RefSkeleton[i].Name == name)
++				return (int)i;
++		}
++		return -1;
++	}
++
++	void LogReferencePoseCheck(USkeletalMesh* mesh)
++	{
++		static const char* names[] = { "direct", "conjugate", "root direct, others conjugate", "root conjugate, others direct" };
++		Array<quaternion> rotations;
++		Array<vec3> positions;
++		for (const RefSkeletonBone& bone : mesh->RefSkeleton)
++		{
++			rotations.push_back(bone.Orientation);
++			positions.push_back(bone.Position);
++		}
++
++		std::string text = "Skeletal reference pose check for " + mesh->Name.ToString() + ":";
++		for (int c = 0; c < 4; c++)
++		{
++			Array<mat4> bones;
++			Array<vec3> points;
++			BuildHierarchy(mesh, rotations, positions, (QuatConvention)c, bones);
++			Skin(mesh, bones, points);
++			float maxError = 0.0f;
++			for (size_t i = 0; i < points.size(); i++)
++				maxError = std::max(maxError, length(points[i] - mesh->Points[i]));
++			text += std::string(" [") + names[c] + "] " + std::to_string(maxError);
++		}
++		LogMessage(text);
++	}
++}
+diff --git a/SurrealEngine/Render/SkeletalPose.h b/SurrealEngine/Render/SkeletalPose.h
+new file mode 100644
+index 00000000..7a4080e7
+--- /dev/null
++++ b/SurrealEngine/Render/SkeletalPose.h
+@@ -0,0 +1,30 @@
++#pragma once
++
++#include "Math/mat.h"
++#include "Math/quaternion.h"
++#include "Package/NameString.h"
++
++class UActor;
++class USkeletalMesh;
++class UAnimation;
++
++class UMesh;
++
++// HP2 authors skeletal meshes with their base at z=0 and draws them standing on the bottom of the
++// actor's collision cylinder (the actor location is the cylinder centre).
++vec3 SkeletalMeshBaseOffset(UActor* actor, UMesh* mesh);
++
++// HP2 stores skeletal meshes and animations in 3ds Max's right-handed space (a character's right side is
++// at -Y), so they are mirrored across Y into Unreal's left-handed space when drawn.
++mat4 SkeletalMeshMirror(UMesh* mesh);
++
++// Bone transforms (mesh space) for a skeletal mesh, either in its reference pose or posed by an actor's
++// current animation sequence and frame.
++namespace SkeletalPose
++{
++	void ComputeReferencePose(USkeletalMesh* mesh, Array<mat4>& boneToMesh);
++	bool ComputeActorPose(USkeletalMesh* mesh, UActor* animSource, Array<mat4>& boneToMesh);
++	void Skin(USkeletalMesh* mesh, const Array<mat4>& boneToMesh, Array<vec3>& points);
++	int FindBone(USkeletalMesh* mesh, const NameString& name);
++	void LogReferencePoseCheck(USkeletalMesh* mesh);
++}

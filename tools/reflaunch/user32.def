@@ -1,0 +1,11 @@
+LIBRARY user32.dll
+EXPORTS
+PeekMessageW@20
+TranslateMessage@4
+DispatchMessageW@4
+PostMessageW@16
+EnumThreadWindows@12
+EnumChildWindows@12
+GetClassNameW@12
+MapVirtualKeyW@8
+GetKeyState@4

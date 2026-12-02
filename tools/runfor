@@ -1,0 +1,10 @@
+#!/usr/bin/perl
+# runfor SECONDS COMMAND... : run COMMAND, SIGKILL it after SECONDS (the engine's crash handler swallows softer signals)
+use strict;
+my $secs = shift @ARGV;
+my $pid = fork();
+if ($pid == 0) { exec @ARGV or die "exec failed: $!"; }
+local $SIG{ALRM} = sub { kill 'KILL', $pid; };
+alarm $secs;
+waitpid($pid, 0);
+exit($? >> 8);
