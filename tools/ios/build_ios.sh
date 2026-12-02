@@ -27,7 +27,7 @@ export CXX OBJ RT
 find "$GEN" -mindepth 2 -maxdepth 2 -name "*.cpp" | while read -r f; do
   o="$OBJ/$(basename "$f" .cpp).o"
   if [ ! -f "$o" ] || [ "$f" -nt "$o" ] || [ "$RT/x86rt.h" -nt "$o" ] || [ "$RT/x86gen.h" -nt "$o" ]; then echo "$f"; fi
-done | xargs -P "$(sysctl -n hw.ncpu)" -I{} sh -c '$CXX -O2 -w -I"$RT" -fno-strict-aliasing -c "{}" -o "$OBJ/$(basename "{}" .cpp).o"'
+done | xargs -P "$(sysctl -n hw.ncpu)" -n 1 sh -c '$CXX -O2 -w -I"$RT" -fno-strict-aliasing -c "$1" -o "$OBJ/$(basename "$1" .cpp).o"' sh
 $CXX -O2 -w -I"$RT" -x c++ -c "$GEN/modules.c" -o "$OBJ/modules.o"
 $CXX -O1 -g -w -I"$RT" -I"$DEPS/include" -c "$RT/runtime.cpp" -o "$OBJ/runtime.o"
 $CXX -O1 -g -fobjc-arc -x objective-c++ -c "$RT/ios_pencil.mm" -o "$OBJ/ios_pencil.o"
