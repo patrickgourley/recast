@@ -777,6 +777,11 @@ class IniConfig : public FConfigCache
 			if (eq == llen) continue;
 			INT klen = eq; TCHAR* key = Trim(line, klen);
 			INT vlen = llen - eq - 1; TCHAR* value = line + eq + 1;
+#ifdef GAME_UE2
+			// UE2 drops the quotes round a value: HP3's cutscenes build class names from
+			// ProjectActionString="HGame.HPACTION_", and fail with them left in.
+			if (vlen >= 2 && value[0] == '"' && value[vlen - 1] == '"') { value++; vlen -= 2; }
+#endif
 			AddPair(cur, key, klen, value, vlen);
 		}
 	}
