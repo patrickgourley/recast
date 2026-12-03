@@ -60,7 +60,7 @@ for g in $GAMES; do
     D="$C/Resources/Games/$g"
     mkdir -p "$D"
     ln -s "$GAME_DATA" "$D/Game"
-    [ "$ENGINE" = aoe2 ] || cp "$LAUNCHER_EXE" "$D/$GAME_EXE"
+    [ "$ENGINE" = genie ] || cp "$LAUNCHER_EXE" "$D/$GAME_EXE"
     "$ROOT/platform/icon.sh" "$g"
     if [ "$NAME" = recast ]; then "$PY" "$ROOT/platform/ios/picker_art.py" card "$GAME_BUILD/icon.png" "${SERIES:-}" "$GAME_SHORT" "$D/card.bmp"; fi
   )

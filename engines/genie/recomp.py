@@ -1226,7 +1226,7 @@ def write_output(rc, outdir, per_file, annotate, overrides=frozenset()):
 def read_addrs(path):
     if not path or not os.path.exists(path):
         return []
-    return [int(x.split('#')[0], 16) for x in open(path) if x.split('#')[0].strip()]
+    return [int(x.split('#')[0].split()[0], 16) for x in open(path) if x.split('#')[0].strip()]
 
 
 def main():

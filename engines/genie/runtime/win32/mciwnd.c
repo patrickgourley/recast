@@ -7,7 +7,7 @@
 /* MCIWnd (msvfw32) for the intro movies. The game opens each AVI in an MCIWnd
    child window, sends MCI_PLAY, then polls MCIWNDM_GETMODE until "stopped".
    The CD's AVIs are Indeo 5, which no Apple decoder handles, so playback reads
-   the H.264 copies games/aoe2/extract.sh writes next to them (name.mp4).
+   the H.264 copies the game's extract.sh writes next to them (name.mp4).
    Frames are drawn over the game's screen in the window's rectangle and the
    soundtrack goes through the DirectSound mixer. */
 
@@ -148,7 +148,7 @@ static uint32_t mciwnd_create(CPU *c) {
     if (movie || !movie_path(file, path, sizeof path)) return 0;
     Movie *m = movie_open(path, MIX_RATE);
     if (!m) {
-        LOG("MCIWnd: no playable copy of %s (games/aoe2/extract.sh converts them with ffmpeg)", file);
+        LOG("MCIWnd: no playable copy of %s (the game's extract.sh converts them with ffmpeg)", file);
         return 0;
     }
     static uint32_t class_name;

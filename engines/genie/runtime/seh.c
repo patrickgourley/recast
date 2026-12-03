@@ -180,7 +180,7 @@ void crash_report(CPU *c, uint32_t code, uint32_t eip, const char *what) {
     for (int pass = 0; pass < 2; pass++) {
         int out = pass == 0 ? 2 : fd;
         if (out < 0) continue;
-        dprintf(out, "[aoe2] CRASH: %s — %s %08x at guest %08x\n", what, exception_name(code), code, eip);
+        dprintf(out, GENIE_TAG "CRASH: %s — %s %08x at guest %08x\n", what, exception_name(code), code, eip);
         dprintf(out, "  eax=%08x ecx=%08x edx=%08x ebx=%08x esp=%08x ebp=%08x esi=%08x edi=%08x\n", c->eax, c->ecx,
                 c->edx, c->ebx, c->esp, c->ebp, c->esi, c->edi);
         dprintf(out, "  guest return addresses:");

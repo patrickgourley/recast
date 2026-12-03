@@ -261,9 +261,12 @@ void input_key(uint32_t vk, bool down) {
 /* The game polls GetCursorPos/GetAsyncKeyState/PeekMessage thousands of times
    per frame; asking the OS for events costs several mach round trips each, so
    the event queue is drained at most once per millisecond. */
+void mm_timer_tick(void);
+
 static void pump_sdl(void) {
     script_step();
     mciwnd_tick();
+    mm_timer_tick();
     static uint64_t last_poll;
     uint64_t now_ticks = SDL_GetTicks();
     if (now_ticks == last_poll) return;

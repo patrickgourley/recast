@@ -5,6 +5,7 @@
 #include <stdlib.h>
 
 #include "cpu.h"
+#include "game_config.h"
 
 typedef void (*GuestFn)(CPU *c);
 typedef struct {
@@ -114,7 +115,7 @@ bool host_path(const char *guest, char *out, size_t n);
 uint32_t handle_new(int type, void *obj);
 void *handle_get(uint32_t h, int type);
 void handle_close(uint32_t h);
-enum { H_FILE = 1, H_FIND, H_MUTEX, H_SEM, H_EVENT, H_KEY, H_HEAP, H_MAPPING, H_GDI, H_MODULE };
+enum { H_FILE = 1, H_FIND, H_MUTEX, H_SEM, H_EVENT, H_KEY, H_HEAP, H_MAPPING, H_GDI, H_MODULE, H_MMIO };
 
 uint32_t com_vtable(const char *iface, const char *fallback, const char *const *methods, int n);
 uint32_t com_object(uint32_t vtbl, uint32_t extra_size);

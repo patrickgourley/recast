@@ -8,7 +8,9 @@ original x86 files.
 | Harry Potter and the Philosopher's / Sorcerer's Stone (PC, 2001) | `hp1` | Runs on Mac, iPhone and iPad; being tested |
 | Harry Potter and the Chamber of Secrets (PC, 2002) | `hp2` | Playable on Mac, iPhone and iPad |
 | Harry Potter and the Prisoner of Azkaban (PC, 2004) | `hp3` | Runs on Mac, iPhone and iPad; being tested |
-| Age of Empires II: The Age of Kings (PC, 1999) | `aoe2` | Runs on Mac, iPhone and iPad. Needs the [Age of Empires Collector's Edition DVD](#age-of-empires-ii), the release without copy protection |
+| Age of Empires (PC, 1997) | `aoe1` | Runs on Mac, iPhone and iPad; being tested. Needs the [Age of Empires Collector's Edition DVD](#age-of-empires), the release without copy protection |
+| Age of Empires: The Rise of Rome (PC, 1998) | `aoe1ror` | Runs on Mac, iPhone and iPad; being tested. Same DVD |
+| Age of Empires II: The Age of Kings (PC, 1999) | `aoe2` | Runs on Mac, iPhone and iPad. Same DVD |
 
 ### Philosopher's / Sorcerer's Stone
 
@@ -35,6 +37,15 @@ original x86 files.
   <img src="docs/screenshots/hp3-castle-steps.jpg" width="32%" alt="Harry and Hermione on the castle steps">
   <img src="docs/screenshots/hp3-courtyard.jpg" width="32%" alt="Harry, Ron and Hermione in the courtyard">
   <img src="docs/screenshots/hp3-iphone.jpg" width="97%" alt="Playing on iPhone with the touch controls">
+</p>
+
+### Age of Empires and The Rise of Rome
+
+<p>
+  <img src="docs/screenshots/aoe1-menu.jpg" width="32%" alt="Age of Empires' main menu">
+  <img src="docs/screenshots/aoe1ror-menu.jpg" width="32%" alt="The Rise of Rome's main menu">
+  <img src="docs/screenshots/aoe1-town-center.jpg" width="32%" alt="A Town Center training a villager in a random map game">
+  <img src="docs/screenshots/aoe1-iphone.jpg" width="97%" alt="Playing on iPhone: tap to select and command, drag with two fingers to scroll">
 </p>
 
 ### Age of Empires II: The Age of Kings
@@ -86,46 +97,51 @@ Build any of the games, together or separately, for either platform or both:
 - **Apple Pencil:** works like a finger. Squeeze and hold to aim, release to cast.
 - **Game controller** and **keyboard/trackpad** also work.
 
-## Age of Empires II
+## Age of Empires
 
-recast builds The Age of Kings from the **Age of Empires Collector's Edition DVD** (Microsoft, 2006),
-which holds all four games: Age of Empires, The Rise of Rome, The Age of Kings and The Conquerors.
-Earlier CD releases and Microsoft's patches ship the game program encrypted by SafeDisc copy
-protection. On this DVD, Microsoft shipped the patched Age of Kings program (version 2.0a)
-unencrypted, so building it involves no copy-protection removal by recast or by you.
-
-```sh
-./build.sh aoe2 /path/to/AOE.iso
-```
-
-The import (`games/aoe2/extract.sh`) takes the DVD or an image of it, uses the English edition
-(`AOE2_LANGUAGE=DE`, `FR` or `SP` picks another), and checks the program: any other `EMPIRES2.EXE`,
-or an encrypted one, stops it with an explanation. recast never decrypts or bypasses copy protection
-and doesn't point to anything that does. The intro movies need ffmpeg (`brew install ffmpeg`) to
-convert them for macOS and iOS.
-
-The game's own music was CD audio on the original Age of Kings CD, which the DVD doesn't have, so in
-play recast uses the DVD's soundtrack folder instead: 20 tracks from across the series. To hear the
-original soundtrack, also give a raw image of an Age of Kings CD (BIN/IMG or BlindWrite's B6I, not an
-ISO) when the game is first imported (or after deleting `gamedata/aoe2`); only its audio is read:
+recast builds Age of Empires, The Rise of Rome and The Age of Kings from the **Age of Empires
+Collector's Edition DVD** (Microsoft, 2006), which holds all four games: those three and The
+Conquerors. Earlier CD releases of The Age of Kings, and Microsoft's patches for it, ship the game
+program encrypted by SafeDisc copy protection. On this DVD, Microsoft shipped every game's program
+unencrypted (The Age of Kings as patched version 2.0a), so building them involves no copy-protection
+removal by recast or by you.
 
 ```sh
-AOE2_MUSIC_CD=/path/to/aok-cd.bin ./build.sh aoe2 /path/to/AOE.iso
+./build.sh aoe1 /path/to/AOE.iso aoe1ror /path/to/AOE.iso aoe2 /path/to/AOE.iso
 ```
+
+Each game's import (`games/<id>/extract.sh`) takes the DVD or an image of it, uses the English edition
+(`AOE2_LANGUAGE=DE`, `FR` or `SP` picks another), and checks the program: any other version, or an
+encrypted one, stops it with an explanation. recast never decrypts or bypasses copy protection and
+doesn't point to anything that does. The movies need ffmpeg (`brew install ffmpeg`) to convert them
+for macOS and iOS.
+
+Music:
+
+- **Age of Empires and The Rise of Rome** play MIDI music. The import renders it with macOS's own
+  General MIDI synthesizer (iOS has none), so it sounds as it did through Windows'.
+- **The Age of Kings'** music was CD audio on its original CD, which the DVD doesn't have, so in play
+  recast uses the DVD's soundtrack folder instead: 20 tracks from across the series. To hear the
+  original soundtrack, also give a raw image of an Age of Kings CD (BIN/IMG or BlindWrite's B6I, not
+  an ISO) when the game is first imported (or after deleting `gamedata/aoe2`); only its audio is read:
+
+  ```sh
+  AOE2_MUSIC_CD=/path/to/aok-cd.bin ./build.sh aoe2 /path/to/AOE.iso
+  ```
 
 ## How it works
 
 `recomp/x86recomp.py` translates a game's engine DLLs from x86 to C++, and a small runtime
 (`recomp/runtime/`) stands in for Windows: Win32, Direct3D 7 and 8 on Metal (via SDL3), DirectInput,
 OpenAL and waveOut audio. The original engine code runs unchanged, so the games play exactly like the
-PC releases. Age of Empires II has its own recompiler and runtime (`engines/aoe2/`), which recast's
-starts when it's picked.
+PC releases. The Age of Empires games run on Ensemble's Genie engine, which has its own recompiler
+and runtime (`engines/genie/`); recast's starts it when one is picked.
 
 ```
 build.sh            disc → Mac app and iPhone/iPad app, for any game
 games/<id>/         per-game settings (game.conf) and disc extraction
 recomp/             the recompiler and the shared runtime
-engines/aoe2/       Age of Empires II's own recompiler and runtime
+engines/genie/      the Age of Empires games' recompiler and runtime
 launcher/           stands in for each game's copy-protected launcher executable
 platform/mac, ios   app packaging
 tools/              research and debugging tools

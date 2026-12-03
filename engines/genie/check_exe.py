@@ -1,12 +1,13 @@
-"""Checks that an EMPIRES2.EXE is the one recast recompiles: version 2.0a (built 28 Jul 2000) as the Age
-of Empires Collector's Edition DVD (2006) ships it, without copy protection. Other releases ship the
-program SafeDisc-encrypted, which recast can't use and doesn't decrypt."""
+"""Checks that a game's executable is the one recast recompiles: the build its game.conf names
+(EXE_BUILD, the PE header's timestamp) with readable code. recast supports the releases Microsoft
+shipped without copy protection; others ship their programs SafeDisc-encrypted, which recast can't
+use and doesn't decrypt.
+
+    check_exe.py <exe> <build stamp> <the release, for messages>"""
 import collections
 import math
 import struct
 import sys
-
-SUPPORTED_BUILD = 0x3981D1DF
 
 
 def entropy(data):
@@ -14,7 +15,7 @@ def entropy(data):
     return -sum(n / len(data) * math.log2(n / len(data)) for n in counts.values()) if data else 0.0
 
 
-def main(path):
+def main(path, build_wanted, release):
     d = open(path, "rb").read()
     if d[:2] != b"MZ":
         return f"{path} isn't a Windows program"
@@ -27,9 +28,9 @@ def main(path):
         o = first + 40 * i
         size, offset = struct.unpack_from("<II", d, o + 16)
         sections[d[o:o + 8].rstrip(b"\0").decode(errors="replace")] = d[offset:offset + size]
-    if build != SUPPORTED_BUILD or ".text" not in sections or len(sections[".text"]) < 0x100000:
-        return (f"{path} isn't the Age of Kings program recast supports: EMPIRES2.EXE 2.0a from the Age of "
-                "Empires Collector's Edition DVD (2006), which Microsoft shipped without copy protection.")
+    if build != build_wanted or ".text" not in sections or len(sections[".text"]) < 0x80000:
+        return (f"{path} isn't the program recast supports: {release}, "
+                "which Microsoft shipped without copy protection.")
     # Compiled x86 sits around 6.5 bits per byte; encrypted code is indistinguishable from noise (8.0).
     if entropy(sections[".text"]) > 7.5:
         return f"{path} has SafeDisc-encrypted code. recast can't use it and doesn't decrypt copy protection."
@@ -37,6 +38,8 @@ def main(path):
 
 
 if __name__ == "__main__":
-    problem = main(sys.argv[1])
+    if len(sys.argv) != 4:
+        sys.exit(__doc__)
+    problem = main(sys.argv[1], int(sys.argv[2], 16), sys.argv[3])
     if problem:
         sys.exit(problem)

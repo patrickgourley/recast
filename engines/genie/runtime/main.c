@@ -30,7 +30,7 @@ CPU *main_cpu(void) { return &g_main_cpu; }
 void logf_(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    fputs("[aoe2] ", stderr);
+    fputs(GENIE_TAG, stderr);
     vfprintf(stderr, fmt, ap);
     fputc('\n', stderr);
     va_end(ap);
@@ -97,7 +97,7 @@ void trap(CPU *c, uint32_t addr, const char *what) {
         crash_report(c, code, addr, what);
         _exit(3);
     }
-    fprintf(stderr, "[aoe2] TRAP at %08x: %s\n", addr, what);
+    fprintf(stderr, GENIE_TAG "TRAP at %08x: %s\n", addr, what);
     dump_guest_stack(c);
     host_backtrace();
     _exit(3);
@@ -147,7 +147,7 @@ void dispatch(CPU *c, uint32_t target) {
         if (s->fn) {
             if (stack_on[0] && !strcmp(stack_on, s->name) &&
                 (stack_arg < 0 || MEM32(c->esp + 4 + 4 * stack_arg) == stack_val)) {
-                fprintf(stderr, "[aoe2] %s called; guest stack:\n", s->name);
+                fprintf(stderr, GENIE_TAG "%s called; guest stack:\n", s->name);
                 dump_guest_stack(c);
                 host_backtrace();
             }
@@ -158,11 +158,11 @@ void dispatch(CPU *c, uint32_t target) {
                 LOG("call %s!%s(%08x, %08x, %08x) = %08x  [from %08x]", s->dll, s->name, a0, a1, a2, c->eax, ret);
             return;
         }
-        fprintf(stderr, "[aoe2] UNIMPLEMENTED import %s!%s\n", s->dll, s->name);
+        fprintf(stderr, GENIE_TAG "UNIMPLEMENTED import %s!%s\n", s->dll, s->name);
         dump_guest_stack(c);
         _exit(4);
     }
-    fprintf(stderr, "[aoe2] dispatch to unknown address %08x (add it to seeds.txt)\n", target);
+    fprintf(stderr, GENIE_TAG "dispatch to unknown address %08x (add it to seeds.txt)\n", target);
     dump_guest_stack(c);
     host_backtrace();
     _exit(5);
@@ -497,10 +497,10 @@ static void on_fault(int sig, siginfo_t *si, void *uc) {
         _exit(6);
     }
     if (guest)
-        fprintf(stderr, "[aoe2] signal %d: guest memory fault at %08lx while handling an exception\n", sig,
+        fprintf(stderr, GENIE_TAG "signal %d: guest memory fault at %08lx while handling an exception\n", sig,
                 (unsigned long)(a - GUEST_BASE));
     else
-        fprintf(stderr, "[aoe2] signal %d: host fault at %p\n", sig, si->si_addr);
+        fprintf(stderr, GENIE_TAG "signal %d: host fault at %p\n", sig, si->si_addr);
     dump_guest_stack(&g_main_cpu);
     host_backtrace();
     _exit(6);
@@ -553,7 +553,7 @@ int aoe_main(int argc, char **argv) {
     user32_init();
 
     char exe[1024];
-    snprintf(exe, sizeof exe, "%s/EMPIRES2.EXE", game_root);
+    snprintf(exe, sizeof exe, "%s/" GENIE_EXE, game_root);
     load_exe(exe);
     build_fn_table();
     resources_init();

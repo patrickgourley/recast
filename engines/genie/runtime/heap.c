@@ -17,7 +17,7 @@ static uint32_t valloc_brk = VALLOC_LO;
 
 static uint32_t bump(uint32_t bytes) {
     if (brk_ + bytes > HEAP_HI || brk_ + bytes < brk_) {
-        fprintf(stderr, "[aoe2] guest heap exhausted\n");
+        fprintf(stderr, GENIE_TAG "guest heap exhausted\n");
         abort();
     }
     uint32_t p = brk_;
@@ -253,7 +253,7 @@ uint32_t handle_new(int type, void *obj) {
             return 0x1000u + 4u * (uint32_t)i;
         }
     }
-    fprintf(stderr, "[aoe2] out of handles\n");
+    fprintf(stderr, GENIE_TAG "out of handles\n");
     abort();
 }
 

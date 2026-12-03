@@ -18,7 +18,8 @@ GAME="$DISC/AOE2/$LANG_DIR/GAME"
   echo "recast supports that DVD's Age of Kings, the release Microsoft shipped without copy protection." >&2
   exit 1
 }
-python3 -I "$ROOT/games/aoe2/check_exe.py" "$GAME/EMPIRES2.EXE"
+. "$ROOT/games/aoe2/game.conf"
+python3 -I "$ROOT/engines/genie/check_exe.py" "$GAME/EMPIRES2.EXE" "$EXE_BUILD" "$EXE_RELEASE"
 
 echo "extracting the game from $GAME"
 mkdir -p "$OUT"

@@ -9,7 +9,7 @@ mkdir -p "$GAME_BUILD"
 WORK="$GAME_BUILD/icon-capture"
 if [ -x "$GAME_BUILD/recomp/aoe2" ]; then
   rm -rf "$WORK"; mkdir -p "$WORK"
-  AOE_ARGS=NOSTARTUP "$ROOT/engines/aoe2/tools/drive.sh" "$WORK" 30 "wait 12000; shot menu; quit" >/dev/null 2>&1 || true
+  AOE_ARGS=NOSTARTUP "$ROOT/engines/genie/tools/drive.sh" "$WORK" 30 "wait 12000; shot menu; quit" >/dev/null 2>&1 || true
 fi
 if [ -f "$WORK/menu.png" ]; then
   "$PY" -c 'import sys; from PIL import Image

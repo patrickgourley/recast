@@ -19,7 +19,7 @@ static int n_reg_values;
    before single-player games, as its check that the disc is in; drive letters
    map to the game folder, which holds the disc's files. */
 static void reg_install_defaults(void) {
-    static const char key[] = "HKLM\\Software\\Microsoft\\Microsoft Games\\Age of Empires\\2.0\\CDPath";
+    static const char key[] = "HKLM\\Software\\Microsoft\\" GENIE_REGISTRY "\\CDPath";
     for (int i = 0; i < n_reg_values; i++)
         if (!strcasecmp(reg_values[i].key, key)) return;
     if (n_reg_values >= 256) return;

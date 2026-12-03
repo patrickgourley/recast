@@ -1,17 +1,24 @@
 #include <AudioToolbox/AudioToolbox.h>
 #include <dirent.h>
 #include <pthread.h>
+#include <unistd.h>
 
 #include "win32.h"
 
 /* MCI "cdaudio" emulation. The original disc carried the in-game soundtrack
    as Red Book audio tracks, which a .iso image cannot hold, so tracks are read
    from files instead: <music dir>/trackNN.{mp3,m4a,flac,wav,aif,aiff}, where
-   the music dir is $AOE_MUSIC_DIR or music/ in the game folder (games/aoe2/
+   the music dir is $AOE_MUSIC_DIR or music/ in the game folder (games/<game>/
    extract.sh puts the soundtrack there). Track 1 is the data track.
    The drive always opens, as a PC's does with a disc in it: the game checks
    for the disc that way before single-player games. Without music files it
-   holds just the data track, like the Collector's Edition DVD. */
+   holds just the data track, like the Collector's Edition DVD.
+
+   Without CD audio, Age of Empires plays its MIDI files through the MIDI
+   "sequencer" device. Those were rendered to audio at import (name.m4a beside
+   name.mid, engines/genie/tools/midi_render.swift), since iOS has no General
+   MIDI synthesizer, and play through the same decoder and mixer as the CD;
+   track slot 0 holds the file. */
 
 #define MCI_OPEN 0x803
 #define MCI_CLOSE 0x804
@@ -34,12 +41,15 @@
 #define MCI_MODE_PAUSE 529u
 #define MCIERR_DEVICE_NOT_READY 276u
 #define CD_DEVICE_ID 1u
+#define SEQ_DEVICE_ID 2u
+#define MCI_OPEN_ELEMENT 0x200u
 #define MAX_TRACKS 99
 #define MIX_RATE 44100
 
 static char track_path[MAX_TRACKS + 1][1024];
 static int track_count;
 static bool scanned, opened;
+static uint32_t playing_device;
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static int16_t *pcm;
@@ -171,8 +181,9 @@ void cdaudio_mix(float *out, int frames, float gain) {
             start_track_locked(next);
         } else {
             playing = false;
-            if (notify_hwnd) win_post_message(notify_hwnd, MM_MCINOTIFY, MCI_NOTIFY_SUCCESSFUL, CD_DEVICE_ID);
+            if (notify_hwnd) win_post_message(notify_hwnd, MM_MCINOTIFY, MCI_NOTIFY_SUCCESSFUL, playing_device);
             notify_hwnd = 0;
+            playing_device = 0;
         }
     }
     pthread_mutex_unlock(&lock);
@@ -240,10 +251,40 @@ static uint32_t mci_play(uint32_t flags, uint32_t parms) {
     notify_hwnd = flags & MCI_NOTIFY ? MEM32(parms) : 0;
     bool resume = !(flags & MCI_FROM) && paused && pcm;
     if (!resume) start_track_locked(from);
+    playing_device = CD_DEVICE_ID;
     playing = true;
     paused = false;
     pthread_mutex_unlock(&lock);
     LOG("cdaudio: play track %d..%d%s", from, end_track - 1, resume ? " (resume)" : "");
+    return 0;
+}
+
+/* MCI_OPEN_PARMS: callback, device ID, device type, element (the file), alias. */
+static uint32_t seq_open(uint32_t parms) {
+    char path[1024];
+    const char *element = gstr(MEM32(parms + 12));
+    track_path[0][0] = 0;
+    if (element && host_path(element, path, sizeof path)) {
+        char *dot = strrchr(path, '.');
+        if (dot) snprintf(dot, sizeof path - (size_t)(dot - path), ".m4a");
+        if (access(path, R_OK) == 0) snprintf(track_path[0], sizeof track_path[0], "%s", path);
+        else LOG("sequencer: no rendered copy of %s", element);
+    }
+    MEM32(parms + 4) = SEQ_DEVICE_ID;
+    return 0;
+}
+
+static uint32_t seq_play(uint32_t flags, uint32_t parms) {
+    if (!track_path[0][0]) return 0;
+    pthread_mutex_lock(&lock);
+    notify_hwnd = flags & MCI_NOTIFY ? MEM32(parms) : 0;
+    end_track = 1;
+    playing_device = SEQ_DEVICE_ID;
+    start_track_locked(0);
+    playing = true;
+    paused = false;
+    pthread_mutex_unlock(&lock);
+    LOG("sequencer: play %s", track_path[0]);
     return 0;
 }
 
@@ -252,6 +293,7 @@ WINAPI_SHIM(WINMM, mciSendCommandA, 4) {
     if (trace_calls) LOG("mciSendCommandA(dev=%u msg=%x flags=%x)", dev, msg, flags);
     switch (msg) {
     case MCI_OPEN:
+        if (flags & MCI_OPEN_ELEMENT) return seq_open(parms);
         scan_tracks();
         opened = true;
         MEM32(parms + 4) = CD_DEVICE_ID;
@@ -259,14 +301,19 @@ WINAPI_SHIM(WINMM, mciSendCommandA, 4) {
     case MCI_CLOSE:
     case MCI_STOP:
         pthread_mutex_lock(&lock);
+        if (playing_device && dev != playing_device) {
+            pthread_mutex_unlock(&lock);
+            return 0;
+        }
         playing = paused = false;
         notify_hwnd = 0;
+        playing_device = 0;
         if (msg == MCI_CLOSE) {
             decode_gen++;
             free(pcm);
             pcm = NULL;
             pcm_frames = pcm_ready = pcm_pos = 0;
-            opened = false;
+            if (dev == CD_DEVICE_ID) opened = false;
         }
         pthread_mutex_unlock(&lock);
         return 0;
@@ -277,6 +324,7 @@ WINAPI_SHIM(WINMM, mciSendCommandA, 4) {
         paused = false;
         return 0;
     case MCI_PLAY:
+        if (dev == SEQ_DEVICE_ID) return seq_play(flags, parms);
         if (!opened) return MCIERR_DEVICE_NOT_READY;
         return track_count >= 2 ? mci_play(flags, parms) : 0;
     case MCI_SEEK:

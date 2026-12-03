@@ -12,7 +12,7 @@
 #include "../runtime.h"
 
 #define INVALID_HANDLE 0xFFFFFFFFu
-#define GUEST_DIR "C:\\AOE2"
+#define GUEST_DIR "C:\\" GENIE_DIR
 
 enum { ERR_FILE_NOT_FOUND = 2, ERR_PATH_NOT_FOUND = 3, ERR_NO_MORE_FILES = 18, ERR_ALREADY_EXISTS = 183 };
 
@@ -39,8 +39,8 @@ static const char *guest_relative(const char *guest, char *buf, size_t n) {
     const char *rel = buf;
     if (isalpha((unsigned char)rel[0]) && rel[1] == ':') rel += 2;
     while (*rel == '/') rel++;
-    if (!strncasecmp(rel, "AOE2/", 5)) rel += 5;
-    else if (!strcasecmp(rel, "AOE2")) rel += 4;
+    size_t dirlen = strlen(GENIE_DIR);
+    if (!strncasecmp(rel, GENIE_DIR, dirlen) && (rel[dirlen] == '/' || !rel[dirlen])) rel += rel[dirlen] ? dirlen + 1 : dirlen;
     while (rel[0] == '.' && rel[1] == '/') rel += 2;
     return rel;
 }
@@ -474,7 +474,7 @@ WINAPI_SHIM(KERNEL32, GetDriveTypeA, 1) {
 WINAPI_SHIM(KERNEL32, GetVolumeInformationA, 8) {
     const char *r = gstr(ARG(0));
     bool cd = r && toupper((unsigned char)r[0]) == 'D';
-    if (ARG(1)) gstrncpy(ARG(1), cd ? "AOE2" : "MACINTOSH", ARG(2));
+    if (ARG(1)) gstrncpy(ARG(1), cd ? GENIE_DIR : "MACINTOSH", ARG(2));
     if (ARG(3)) MEM32(ARG(3)) = 0x19990915;
     if (ARG(4)) MEM32(ARG(4)) = 255;
     if (ARG(5)) MEM32(ARG(5)) = 0;
@@ -483,32 +483,53 @@ WINAPI_SHIM(KERNEL32, GetVolumeInformationA, 8) {
 }
 
 WINAPI_SHIM(KERNEL32, GetModuleFileNameA, 3) {
-    const char *p = GUEST_DIR "\\EMPIRES2.EXE";
+    const char *p = GUEST_DIR "\\" GENIE_EXE;
     gstrncpy(ARG(1), p, ARG(2));
     return (uint32_t)strlen(p);
 }
 
-static uint32_t language_dll;
+/* Language resource DLLs by file name: Rise of Rome loads both language.dll and languagex.dll. */
+static struct {
+    char name[64];
+    uint32_t base;
+} language_dlls[4];
+
+static uint32_t language_dll(const char *path, bool load) {
+    const char *slash = strrchr(path, '\\');
+    const char *name = slash ? slash + 1 : path;
+    char want[64];
+    snprintf(want, sizeof want, "%s", name);
+    if (!strchr(want, '.')) snprintf(want + strlen(want), sizeof want - strlen(want), ".dll");
+    for (int i = 0; i < 4; i++)
+        if (language_dlls[i].name[0] && !strcasecmp(language_dlls[i].name, want)) return language_dlls[i].base;
+    if (!load) return language_dlls[0].base;
+    for (int i = 0; i < 4; i++) {
+        if (language_dlls[i].name[0]) continue;
+        char hp[1024];
+        host_path(path, hp, sizeof hp);
+        module_load_resources(hp, &language_dlls[i].base);
+        if (!language_dlls[i].base) return 0;
+        snprintf(language_dlls[i].name, sizeof language_dlls[i].name, "%s", want);
+        return language_dlls[i].base;
+    }
+    return 0;
+}
 
 WINAPI_SHIM(KERNEL32, GetModuleHandleA, 1) {
     const char *n = gstr(ARG(0));
     if (!n) return IMAGE_BASE;
-    if (strcasestr(n, "language")) return language_dll;
-    if (strcasestr(n, "empires2")) return IMAGE_BASE;
+    if (strcasestr(n, "language")) return language_dll(n, false);
+    const char *slash = strrchr(n, '\\');
+    const char *base = slash ? slash + 1 : n;
+    size_t stem = strcspn(GENIE_EXE, ".");
+    if (!strncasecmp(base, GENIE_EXE, stem) && (base[stem] == '.' || !base[stem])) return IMAGE_BASE;
     return 0x77000000u;
 }
 
 WINAPI_SHIM(KERNEL32, LoadLibraryA, 1) {
     const char *n = gstr(ARG(0));
     LOG("LoadLibraryA(%s)", n);
-    if (strcasestr(n, "language")) {
-        if (!language_dll) {
-            char hp[1024];
-            host_path(n, hp, sizeof hp);
-            module_load_resources(hp, &language_dll);
-        }
-        return language_dll;
-    }
+    if (strcasestr(n, "language")) return language_dll(n, true);
     return 0x77000000u;
 }
 
@@ -529,7 +550,7 @@ WINAPI_SHIM(KERNEL32, GetCommandLineA, 0) {
     static uint32_t cmd;
     if (!cmd) {
         char line[512];
-        snprintf(line, sizeof line, "%s%s", GUEST_DIR "\\EMPIRES2.EXE", game_args);
+        snprintf(line, sizeof line, "%s%s", GUEST_DIR "\\" GENIE_EXE, game_args);
         cmd = gstrdup(line);
     }
     return cmd;
@@ -566,6 +587,17 @@ WINAPI_SHIM(KERNEL32, FreeEnvironmentStringsW, 1) { return 1; }
 WINAPI_SHIM(KERNEL32, SetEnvironmentVariableA, 2) { return 1; }
 
 WINAPI_SHIM(KERNEL32, GetVersion, 0) { return 0xC0000A04u; }
+
+/* Windows 98 (4.10.2222 A), as GetVersion says. */
+WINAPI_SHIM(KERNEL32, GetVersionExA, 1) {
+    uint32_t v = ARG(0);
+    MEM32(v + 4) = 4;
+    MEM32(v + 8) = 10;
+    MEM32(v + 12) = 0x040A08AEu;
+    MEM32(v + 16) = 1; /* VER_PLATFORM_WIN32_WINDOWS */
+    gstrncpy(v + 20, " A", 128);
+    return 1;
+}
 WINAPI_SHIM(KERNEL32, GetLastError, 0) { return get_last_error(); }
 
 WINAPI_SHIM(KERNEL32, SetLastError, 1) {

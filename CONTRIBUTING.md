@@ -38,6 +38,12 @@ Headless runs are handy for testing without a window: `RECOMP_HEADLESS=1`, plus
    those live in `recomp/runtime/` (`runtime.cpp`, `crt.inc`, `gui.inc`, `sync.inc`, `winmm.inc`, `d3d7.inc`,
    `d3d8.inc`, `dinput.inc`, ...). Unreal Engine 2 games set `ENGINE=ue2` in their `game.conf`.
 
+Games on Ensemble's Genie engine (the Age of Empires games) set `ENGINE=genie` and are built by
+`engines/genie/`, which recompiles the whole game program. Their `game.conf` also names the program's
+build (`EXE_BUILD`), its folder and registry key (`GENIE_DIR`, `GENIE_REGISTRY`) and, for two-finger
+scrolling on iOS, its view functions (`VIEW_PAN`); `games/<id>/overrides.txt` lists the functions the
+runtime replaces, by address. Missing Windows functions live in `engines/genie/runtime/win32/`.
+
 ## Code style
 
 Match the surrounding code. Comments explain why, not what; keep them for non-obvious constraints

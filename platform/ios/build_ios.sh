@@ -39,9 +39,9 @@ export CXX RT
 for g in $GAMES; do
   GOBJ="$ROOT/build/$g/ios/engine-$SDK"
   mkdir -p "$GOBJ"
-  if [ "$(. "$ROOT/games/$g/game.conf"; echo "$ENGINE")" = aoe2 ]; then
+  if [ "$(. "$ROOT/games/$g/game.conf"; echo "$ENGINE")" = genie ]; then
     [ -f "$DEPS/lib/libSDL3.a" ] || "$ROOT/platform/ios/build_deps.sh" "$KIND"
-    "$ROOT/engines/aoe2/build.sh" "$g" "$SDK" "$GOBJ"
+    "$ROOT/engines/genie/build.sh" "$g" "$SDK" "$GOBJ"
     continue
   fi
   GEN="$ROOT/build/$g/recomp"
@@ -83,10 +83,10 @@ for g in $GAMES; do
     D="$APP/Games/$g"
     mkdir -p "$D"
     ditto "$GAME_DATA" "$D/Game"
-    if [ "$ENGINE" = aoe2 ]; then
-      # Its intro AVIs are Indeo 5, which nothing on iOS decodes: the H.264 copies beside them play,
-      # and empty files keep the game's checks for the originals happy.
-      for f in "$D/Game/avi/"*.avi; do [ -e "$f" ] && : > "$f"; done
+    if [ "$ENGINE" = genie ]; then
+      # Its movies are Indeo 5 AVIs, which nothing on iOS decodes: the H.264 copies beside them
+      # play, and empty files keep the game's checks for the originals happy.
+      find "$D/Game" -iname '*.avi' | while read -r f; do [ -e "${f%.*}.mp4" ] && : > "$f"; done
     else
       cp "$LAUNCHER_EXE" "$D/$GAME_EXE"
       CONTROLS="$GAME_BUILD/ios/controls.rgba"

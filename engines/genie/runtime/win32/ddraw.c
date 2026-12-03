@@ -78,7 +78,7 @@ void video_create_window(const char *title, int w, int h) {
     if (sdl_window) return;
     SDL_WindowFlags flags = SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE;
     if (platform_fullscreen()) flags |= SDL_WINDOW_FULLSCREEN;
-    sdl_window = SDL_CreateWindow("Age of Empires II (recompiled)", w, h, flags);
+    sdl_window = SDL_CreateWindow(GENIE_TITLE, w, h, flags);
     renderer = SDL_CreateRenderer(sdl_window, NULL);
     SDL_SetRenderVSync(renderer, 0);
     platform_window_created(sdl_window);

@@ -9,14 +9,31 @@ struct PickerCard
 	float x, y, w, h;  // in output pixels
 };
 
+// One row of cards, or two when that makes them bigger (rows fill in build order: a series together),
+// below the background art's "Choose a game" title (the top 15%).
 static void PickerLayout(std::vector<PickerCard>& cards, float outW, float outH)
 {
 	float aspect = 0.8f;
 	if (!cards.empty() && cards[0].tex) { float tw, th; SDL_GetTextureSize(cards[0].tex, &tw, &th); aspect = tw / th; }
-	float n = (float)cards.size(), gap = outW * 0.03f;
-	float h = std::min(outH * 0.62f, (outW * 0.9f - gap * (n - 1)) / n / aspect), w = h * aspect;
-	float x = (outW - (w * n + gap * (n - 1))) * 0.5f, y = (outH - h) * 0.55f;
-	for (PickerCard& c : cards) { c.x = x; c.y = y; c.w = w; c.h = h; x += w + gap; }
+	int n = (int)cards.size();
+	float gap = outW * 0.03f, best = 0;
+	int rows = 1;
+	for (int r = 1; r <= 2 && r <= n; r++)
+	{
+		int cols = (n + r - 1) / r;
+		float h = std::min((outH * 0.78f - gap * (r - 1)) / r, (outW * 0.9f - gap * (cols - 1)) / cols / aspect);
+		if (r == 1) h = std::min(h, outH * 0.62f);
+		if (h > best) { best = h; rows = r; }
+	}
+	int cols = (n + rows - 1) / rows;
+	float h = best, w = h * aspect;
+	float top = outH * 0.15f + (outH * 0.82f - (h * rows + gap * (rows - 1))) * 0.5f;
+	for (int i = 0; i < n; i++)
+	{
+		int row = i / cols, inRow = std::min(cols, n - row * cols);
+		float left = (outW - (w * inRow + gap * (inRow - 1))) * 0.5f;
+		cards[i].x = left + (i % cols) * (w + gap); cards[i].y = top + row * (h + gap); cards[i].w = w; cards[i].h = h;
+	}
 }
 
 static const GameInfo* PickGame()

@@ -2,7 +2,11 @@
 
 #include "runtime.h"
 
-#define LANGUAGE_DLL_BASE 0x0F000000u
+/* Resource-only DLLs (language.dll, Rise of Rome's languagex.dll) are mapped at
+   their own 4 MB slots from here, never run. */
+#define RESOURCE_DLL_BASE 0x0F000000u
+#define RESOURCE_DLL_SLOT 0x00400000u
+#define RESOURCE_DLL_SLOTS 4
 
 void resources_init(void) {}
 
@@ -26,7 +30,14 @@ uint32_t module_load_resources(const char *path, uint32_t *base_out) {
     fread(d, 1, (size_t)len, f);
     fclose(f);
     uint32_t pe = *(uint32_t *)(d + 0x3c), opt = pe + 24;
-    uint32_t base = LANGUAGE_DLL_BASE;
+    static int slots_used;
+    if (slots_used == RESOURCE_DLL_SLOTS || *(uint32_t *)(d + opt + 56) > RESOURCE_DLL_SLOT) {
+        LOG("no room for module %s", path);
+        free(d);
+        *base_out = 0;
+        return 0;
+    }
+    uint32_t base = RESOURCE_DLL_BASE + RESOURCE_DLL_SLOT * (uint32_t)slots_used++;
     memcpy(M + base, d, *(uint32_t *)(d + opt + 60));
     uint16_t nsec = *(uint16_t *)(d + pe + 6), osz = *(uint16_t *)(d + pe + 20);
     for (int i = 0; i < nsec; i++) {

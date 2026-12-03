@@ -1,0 +1,5 @@
+# Functions replaced by host implementations in engines/genie/runtime/hle.c: address, then the
+# name hle.c gives it.
+5ef04b inflate  # hand-written asm inflate: coroutine stack switching and flag-returning helpers
+5fc540 memcpy   # CRT memcpy (memmove-safe); its tail-copy jump tables are indexed by negated counts
+5fc920 memmove  # CRT memmove, same tail-copy jump tables as memcpy
