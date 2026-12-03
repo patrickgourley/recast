@@ -20,7 +20,7 @@
 
 static bool TouchUiEnabled()
 {
-#if TARGET_OS_IOS
+#if TARGET_OS_IOS || defined(__ANDROID__)
 	return true;
 #else
 	static const bool on = getenv("RECOMP_TOUCH_UI") != nullptr;

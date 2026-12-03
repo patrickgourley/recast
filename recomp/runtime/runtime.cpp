@@ -49,11 +49,12 @@ static const GameInfo* Game;
 #include <dirent.h>
 #include <fnmatch.h>
 #include <pthread.h>
+#ifdef __APPLE__
 #include <TargetConditionals.h>
+#endif
 #include <thread>
 #include <mutex>
 #include <condition_variable>
-#include <mach/mach_time.h>
 
 uint8_t* M;
 
@@ -1310,7 +1311,7 @@ static void RegisterDataImports()
 
 
 // Apps keep each game in Games/<id>/: its data in Game/, the launcher executable and the
-// touch-control art (iOS: in the bundle; the Mac apps: RECOMP_GAMES_DIR). Running from the checkout,
+// touch-control art (iOS: in the bundle; the Mac apps and Android: RECOMP_GAMES_DIR). Running from the checkout,
 // RECOMP_GAME and RECOMP_EXE say where things are instead.
 static void SetGamePaths()
 {
@@ -1396,6 +1397,8 @@ static int GuestMain(int argc, char** argv)
 
 #if TARGET_OS_IOS
 #include "ios.inc"
+#elif defined(__ANDROID__)
+#include "android.inc"
 #endif
 
 // The guest runs on the main thread (SDL needs it on macOS and iOS). Guest recursion, the script VM
@@ -1405,6 +1408,9 @@ int main(int argc, char** argv)
 #if TARGET_OS_IOS
 	IosPrepareEnvironment();
 	return RunOnLargeStack(argc, argv);
+#elif defined(__ANDROID__)
+	AndroidPrepareEnvironment();
+	return GuestMain(argc, argv);
 #else
 	return GuestMain(argc, argv);
 #endif

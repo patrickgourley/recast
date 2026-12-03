@@ -1,5 +1,4 @@
-#include <execinfo.h>
-#include <mach/mach_time.h>
+#include "host_compat.h"
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/stat.h>

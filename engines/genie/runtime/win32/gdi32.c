@@ -1,7 +1,6 @@
-#include <CoreFoundation/CoreFoundation.h>
-#include <CoreGraphics/CoreGraphics.h>
-#include <CoreText/CoreText.h>
+#include <math.h>
 
+#include "text.h"
 #include "win32.h"
 
 enum { G_DC = 1, G_FONT, G_PEN, G_BRUSH, G_PALETTE, G_REGION };
@@ -13,7 +12,7 @@ typedef struct {
 typedef struct {
     int kind;
     uint8_t logfont[60];
-    CTFontRef ct;
+    TextFont *tf;
 } Font;
 
 typedef struct {
@@ -156,57 +155,22 @@ static void fill_rect(DC *d, int32_t l, int32_t t, int32_t r, int32_t b, uint8_t
         for (int32_t x = l; x < r; x++) put_pixel(d, s, x, y, idx);
 }
 
-static CTFontRef font_ref(DC *d) {
+static TextFont *font_ref(DC *d) {
     Font *f = gdi(d->font, G_FONT);
     if (!f) f = gdi(stock_object(13), G_FONT);
-    if (f->ct) return f->ct;
+    if (f->tf) return f->tf;
     int32_t height, weight;
     memcpy(&height, f->logfont, 4);
     memcpy(&weight, f->logfont + 16, 4);
     const char *face = (const char *)f->logfont + 28;
     double size = height < 0 ? -height : height > 0 ? height * 0.82 : 13;
-    CFStringRef name = CFStringCreateWithCString(NULL, face[0] ? face : "Arial", kCFStringEncodingWindowsLatin1);
-    CTFontRef base = CTFontCreateWithName(name, size, NULL);
-    CFRelease(name);
-    if (weight >= 600) {
-        CTFontRef bold = CTFontCreateCopyWithSymbolicTraits(base, size, NULL, kCTFontBoldTrait, kCTFontBoldTrait);
-        if (bold) {
-            CFRelease(base);
-            base = bold;
-        }
-    }
-    f->ct = base;
-    return f->ct;
+    f->tf = text_font_open(face, size, weight >= 600);
+    return f->tf;
 }
 
-static CTLineRef make_line(DC *d, const char *s, int n) {
-    CFStringRef str = CFStringCreateWithBytes(NULL, (const UInt8 *)s, n, kCFStringEncodingWindowsLatin1, false);
-    if (!str) str = CFStringCreateWithCString(NULL, "", kCFStringEncodingASCII);
-    CFStringRef keys[] = {kCTFontAttributeName};
-    CFTypeRef vals[] = {font_ref(d)};
-    CFDictionaryRef attrs = CFDictionaryCreate(NULL, (const void **)keys, (const void **)vals, 1,
-                                               &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-    CFAttributedStringRef as = CFAttributedStringCreate(NULL, str, attrs);
-    CTLineRef line = CTLineCreateWithAttributedString(as);
-    CFRelease(as);
-    CFRelease(attrs);
-    CFRelease(str);
-    return line;
-}
+static void metrics(DC *d, int *ascent, int *descent) { text_font_metrics(font_ref(d), ascent, descent); }
 
-static void metrics(DC *d, int *ascent, int *descent) {
-    CTFontRef f = font_ref(d);
-    *ascent = (int)ceil(CTFontGetAscent(f));
-    *descent = (int)ceil(CTFontGetDescent(f));
-}
-
-static int text_width(DC *d, const char *s, int n) {
-    if (n <= 0) return 0;
-    CTLineRef line = make_line(d, s, n);
-    double w = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
-    CFRelease(line);
-    return (int)ceil(w);
-}
+static int text_width(DC *d, const char *s, int n) { return n > 0 ? text_font_width(font_ref(d), s, n) : 0; }
 
 static void draw_text(DC *d, int32_t x, int32_t y, const char *s, int n) {
     Surface *surf = dc_target(d);
@@ -217,14 +181,7 @@ static void draw_text(DC *d, int32_t x, int32_t y, const char *s, int n) {
     if (w <= 0 || h <= 0) return;
     if (d->bk_mode == 2) fill_rect(d, x, y, x + w - 2, y + h, dc_color(d, d->bk_color));
     uint8_t *mask = calloc((size_t)(w * h), 1);
-    CGContextRef ctx = CGBitmapContextCreate(mask, (size_t)w, (size_t)h, 8, (size_t)w, NULL, kCGImageAlphaOnly);
-    CGContextSetShouldAntialias(ctx, false);
-    CGContextSetShouldSmoothFonts(ctx, false);
-    CTLineRef line = make_line(d, s, n);
-    CGContextSetTextPosition(ctx, 0, desc);
-    CTLineDraw(line, ctx);
-    CFRelease(line);
-    CGContextRelease(ctx);
+    text_font_draw(font_ref(d), s, n, mask, w, h, desc);
     uint8_t idx = dc_color(d, d->text_color);
     for (int yy = 0; yy < h; yy++)
         for (int xx = 0; xx < w; xx++)
@@ -247,13 +204,7 @@ void gdi_overlay_edit(uint32_t *rgba, int stride, int fw, int fh, int x, int y, 
     if (n > 0) {
         int tw = text_width(&tmp, text, n) + 2;
         uint8_t *mask = calloc((size_t)(tw * th), 1);
-        CGContextRef ctx = CGBitmapContextCreate(mask, (size_t)tw, (size_t)th, 8, (size_t)tw, NULL, kCGImageAlphaOnly);
-        CGContextSetShouldAntialias(ctx, false);
-        CTLineRef line = make_line(&tmp, text, n);
-        CGContextSetTextPosition(ctx, 0, desc);
-        CTLineDraw(line, ctx);
-        CFRelease(line);
-        CGContextRelease(ctx);
+        text_font_draw(font_ref(&tmp), text, n, mask, tw, th, desc);
         for (int yy = 0; yy < th; yy++)
             for (int xx = 0; xx < tw && tx + xx < x + w; xx++) {
                 int px = tx + xx, py = ty + yy;
@@ -344,7 +295,7 @@ WINAPI_SHIM(GDI32, DeleteObject, 1) {
         if (stock[i] == ARG(0)) return 1;
     GdiObj *o = gdi(ARG(0), 0);
     if (!o) return 0;
-    if (o->kind == G_FONT && ((Font *)o)->ct) CFRelease(((Font *)o)->ct);
+    if (o->kind == G_FONT && ((Font *)o)->tf) text_font_close(((Font *)o)->tf);
     free(o);
     handle_close(ARG(0));
     return 1;

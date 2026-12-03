@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds a Genie engine game (Age of Empires, Age of Empires II) for recast: the game's executable
 # recompiled to C by engines/genie/recomp.py, with the engine's own runtime (engines/genie/runtime).
-# Usage: engines/genie/build.sh <game> <mac | iphoneos | iphonesimulator> [object folder]
+# Usage: engines/genie/build.sh <game> <mac | iphoneos | iphonesimulator | android> [object folder]
 #   mac: also build/<game>/recomp/<game>, the game on its own with recast's runtime (platform/mac/run.sh)
 # Each game's details come from games/<game>/: game.conf (GENIE_DIR, GENIE_REGISTRY, VIEW_PAN),
 # overrides.txt (functions the runtime replaces, by address and name) and seeds.txt (extra entry
@@ -16,12 +16,17 @@ ENG="$ROOT/engines/genie"
 GDIR="$ROOT/games/$GAME_ID"
 GEN="$GAME_BUILD/gen"
 case "$KIND" in
-  mac) OBJ="${3:-$GAME_BUILD/recomp/obj}"; CC="clang"; SDL_CFLAGS="$(pkg-config --cflags sdl3)"; PLATFORM_SRC="$ENG/runtime/platform_macos.c" ;;
+  mac) OBJ="${3:-$GAME_BUILD/recomp/obj}"; CC="clang"; SDL_CFLAGS="$(pkg-config --cflags sdl3)"
+    PLATFORM_SRCS="$ENG/runtime/apple/* $ENG/runtime/platform_macos.c" ;;
   iphoneos|iphonesimulator)
     TARGET=arm64-apple-ios17.0; [ "$KIND" = iphonesimulator ] && TARGET=arm64-apple-ios17.0-simulator
     OBJ="${3:?object folder}"; CC="xcrun --sdk $KIND clang -target $TARGET -isysroot $(xcrun --sdk $KIND --show-sdk-path)"
-    SDL_CFLAGS="-I$ROOT/build/deps/ios-$KIND/include"; PLATFORM_SRC="$ENG/runtime/ios/platform_ios.m" ;;
-  *) echo "usage: $0 <game> <mac | iphoneos | iphonesimulator> [object folder]" >&2; exit 2 ;;
+    SDL_CFLAGS="-I$ROOT/build/deps/ios-$KIND/include"; PLATFORM_SRCS="$ENG/runtime/apple/* $ENG/runtime/ios/platform_ios.m" ;;
+  android)
+    . "$ROOT/platform/android/ndk.sh"
+    OBJ="${3:?object folder}"; CC="$NDK_CC"
+    SDL_CFLAGS="-I$ROOT/build/deps/android/include -I$ROOT/build/deps/stb"; PLATFORM_SRCS="$ENG/runtime/android/*" ;;
+  *) echo "usage: $0 <game> <mac | iphoneos | iphonesimulator | android> [object folder]" >&2; exit 2 ;;
 esac
 EXE="$GAME_DATA/$GAME_EXE"
 [ -f "$EXE" ] || { echo "no $EXE: set up gamedata/$GAME_ID first" >&2; exit 1; }
@@ -67,14 +72,19 @@ for f in "$GEN"/code_*.c "$GEN/table.c"; do
   if [ ! -f "$o" ] || [ "$f" -nt "$o" ] || [ "$ENG/runtime/cpu.h" -nt "$o" ]; then printf '%s\0' "$f"; fi
 done | xargs -0 -P "$(sysctl -n hw.ncpu)" -n 1 sh -c '$CC $GEN_CFLAGS -c "$1" -o "$PARTS/gen_$(basename "$1" .c).o"' sh
 rm -f "$PARTS"/rt_*.o
-for f in "$ENG"/runtime/*.c "$ENG"/runtime/win32/*.c "$ENG"/runtime/win32/*.m "$PLATFORM_SRC"; do
-  case "$(basename "$f")" in platform_*.c) [ "$f" = "$PLATFORM_SRC" ] || continue ;; esac
+for f in "$ENG"/runtime/*.c "$ENG"/runtime/win32/*.c $PLATFORM_SRCS; do
+  case "$f" in "$ENG"/runtime/platform_*.c) case " $PLATFORM_SRCS " in *" $f "*) ;; *) continue ;; esac ;; esac
   printf '%s\0' "$f"
 done | xargs -0 -P "$(sysctl -n hw.ncpu)" -n 1 sh -c '
   name="rt_$(echo "${1#$ENG/runtime/}" | tr "/" "_")"
   case "$1" in *.m) flags="-fobjc-arc -Wno-deprecated-declarations" ;; *) flags="" ;; esac
   $CC $RT_CFLAGS $flags -c "$1" -o "$PARTS/${name%.*}.o"' sh
-$CC -r -nostdlib -Wl,-exported_symbol,_${GAME_ID}_run -o "$OBJ/genie.o" "$PARTS"/*.o
+if [ "$KIND" = android ]; then
+  $CC -r -nostdlib -o "$OBJ/genie.o" "$PARTS"/*.o
+  "$NDK_BIN/llvm-objcopy" --keep-global-symbol=${GAME_ID}_run "$OBJ/genie.o"
+else
+  $CC -r -nostdlib -Wl,-exported_symbol,_${GAME_ID}_run -o "$OBJ/genie.o" "$PARTS"/*.o
+fi
 
 # The game's entry in recast's list of games: it brings its own runtime (GameInfo::run).
 cat > "$GAME_BUILD/game_info.cpp" <<EOF

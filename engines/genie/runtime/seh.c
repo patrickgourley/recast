@@ -1,4 +1,4 @@
-#include <execinfo.h>
+#include "host_compat.h"
 #include <fcntl.h>
 #include <unistd.h>
 

@@ -36,12 +36,63 @@ static void PickerLayout(std::vector<PickerCard>& cards, float outW, float outH)
 	}
 }
 
-static const GameInfo* PickGame()
+// The games whose files are present: on Android they're copied to the device separately
+// (android.inc), so the app can hold games that aren't there yet.
+static std::vector<const GameInfo*> InstalledGames()
+{
+	std::vector<const GameInfo*> games;
+	const char* dir = getenv("RECOMP_GAMES_DIR");
+	for (unsigned i = 0; i < RecompGameCount; i++)
+	{
+		struct stat st;
+		std::string path = dir ? std::string(dir) + "/" + RecompGames[i]->id + "/Game" : "";
+		if (dir && stat(path.c_str(), &st) != 0)
+		{
+			fprintf(stderr, "recomp: %s isn't installed (no %s)\n", RecompGames[i]->id, path.c_str());
+			continue;
+		}
+		games.push_back(RecompGames[i]);
+	}
+	return games;
+}
+
+// With no games present, says where to copy them, until the app is closed.
+static void ShowNoGames()
 {
 	HostInitWindow(1024, 768);
-	if (!HostWindow) return RecompGames[0];
+	SDL_Renderer* r = HostWindow ? SDL_CreateRenderer(HostWindow, nullptr) : nullptr;
+	std::string where = std::string(getenv("RECOMP_GAMES_DIR") ? getenv("RECOMP_GAMES_DIR") : "Games") + "/<game>/Game";
+#ifdef __ANDROID__
+	const char* lines[] = { "No games yet.", "", "Copy each game's folder (gamedata/<game> on the computer you built on)",
+		"to this device as", where.c_str(), "", "then open Recast again." };
+#else
+	const char* lines[] = { "No games found.", "", "Each game's files (its gamedata/<game> folder) should be at",
+		where.c_str(), "", "Build the app again with ./build.sh to put them back,", "then open it again." };
+#endif
+	for (;;)
+	{
+		SDL_Event e;
+		while (SDL_PollEvent(&e)) if (e.type == SDL_EVENT_QUIT) exit(0);
+		if (!r) { SDL_Delay(100); continue; }
+		int w = 0, h = 0;
+		SDL_GetRenderOutputSize(r, &w, &h);
+		SDL_SetRenderDrawColor(r, 14, 12, 34, 255);
+		SDL_RenderClear(r);
+		SDL_SetRenderScale(r, 2, 2);
+		SDL_SetRenderDrawColor(r, 240, 212, 128, 255);
+		for (int i = 0; i < 7; i++) SDL_RenderDebugText(r, 16, h / 6.0f + 14 * i, lines[i]);
+		SDL_SetRenderScale(r, 1, 1);
+		SDL_RenderPresent(r);
+		SDL_Delay(100);
+	}
+}
+
+static const GameInfo* PickGame(const std::vector<const GameInfo*>& games)
+{
+	HostInitWindow(1024, 768);
+	if (!HostWindow) return games[0];
 	SDL_Renderer* r = SDL_CreateRenderer(HostWindow, nullptr);
-	if (!r) return RecompGames[0];
+	if (!r) return games[0];
 	std::string base = SDL_GetBasePath();
 	auto load = [&](const std::string& path) -> SDL_Texture* {
 		SDL_Surface* s = SDL_LoadBMP(path.c_str());
@@ -51,8 +102,8 @@ static const GameInfo* PickGame()
 		return t; };
 	SDL_Texture* background = load(base + "picker.bmp");
 	std::vector<PickerCard> cards;
-	for (unsigned i = 0; i < RecompGameCount; i++)
-		cards.push_back({ RecompGames[i], load(base + "Games/" + RecompGames[i]->id + "/card.bmp"), 0, 0, 0, 0 });
+	for (const GameInfo* g : games)
+		cards.push_back({ g, load(base + "Games/" + g->id + "/card.bmp"), 0, 0, 0, 0 });
 
 	const GameInfo* chosen = nullptr;
 	int pressed = -1;
@@ -124,9 +175,11 @@ static const GameInfo* PickGame()
 
 static const GameInfo* ChooseGame()
 {
-	if (RecompGameCount == 1) return RecompGames[0];
+	std::vector<const GameInfo*> games = InstalledGames();
+	if (games.empty()) ShowNoGames();
+	if (games.size() == 1) return games[0];
 	if (const char* id = getenv("RECOMP_GAME_ID"))
-		for (unsigned i = 0; i < RecompGameCount; i++)
-			if (!strcmp(id, RecompGames[i]->id)) return RecompGames[i];
-	return PickGame();
+		for (const GameInfo* g : games)
+			if (!strcmp(id, g->id)) return g;
+	return PickGame(games);
 }

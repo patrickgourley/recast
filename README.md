@@ -1,16 +1,16 @@
 # recast
 
-Classic PC games running natively on Apple Silicon Macs, iPhone and iPad, recompiled from their
-original x86 files.
+Classic PC games running natively on Apple Silicon Macs, iPhone and iPad, and (for the Age of
+Empires games, so far) Android, recompiled from their original x86 files.
 
 | Game | Id | Status |
 | --- | --- | --- |
 | Harry Potter and the Philosopher's / Sorcerer's Stone (PC, 2001) | `hp1` | Runs on Mac, iPhone and iPad; being tested |
 | Harry Potter and the Chamber of Secrets (PC, 2002) | `hp2` | Playable on Mac, iPhone and iPad |
 | Harry Potter and the Prisoner of Azkaban (PC, 2004) | `hp3` | Runs on Mac, iPhone and iPad; being tested |
-| Age of Empires (PC, 1997) | `aoe1` | Runs on Mac, iPhone and iPad; being tested. Needs the [Age of Empires Collector's Edition DVD](#age-of-empires), the release without copy protection |
-| Age of Empires: The Rise of Rome (PC, 1998) | `aoe1ror` | Runs on Mac, iPhone and iPad; being tested. Same DVD |
-| Age of Empires II: The Age of Kings (PC, 1999) | `aoe2` | Runs on Mac, iPhone and iPad. Same DVD |
+| Age of Empires (PC, 1997) | `aoe1` | Runs on Mac, iPhone, iPad and [Android](#android); being tested. Needs the [Age of Empires Collector's Edition DVD](#age-of-empires), the release without copy protection |
+| Age of Empires: The Rise of Rome (PC, 1998) | `aoe1ror` | Runs on Mac, iPhone, iPad and [Android](#android); being tested. Same DVD |
+| Age of Empires II: The Age of Kings (PC, 1999) | `aoe2` | Runs on Mac, iPhone and iPad, and [Android](#android). Same DVD |
 
 ### Philosopher's / Sorcerer's Stone
 
@@ -76,20 +76,42 @@ That extracts the game, recompiles it and builds a Mac app and an iPhone/iPad ap
 both), which you install with [Sideloadly](https://sideloadly.io) or AltStore. The first build takes
 about 10 minutes; the disc is only needed the first time.
 
-Build any of the games, together or separately, for either platform or both:
+Build any of the games, together or separately, for any platforms (without `--mac`, `--ios` or
+`--android`, every platform whose tools are installed):
 
 ```sh
 ./build.sh hp1 hp1.img hp3 hp3.iso      # HP1 and HP3 in one app (for each platform) with a game picker
 ./build.sh --ios hp1 hp2 hp3            # all three, already extracted, in one iPhone/iPad app
 ./build.sh --mac --separate hp2 hp3     # an app per game, Mac only
+./build.sh --android aoe1 aoe2          # one Android app with both
 ```
 
-| You built | Mac | iPhone and iPad |
-| --- | --- | --- |
-| one game | `build/<game>/<title>.app` | `build/<game>/<game>.ipa` |
-| several games | `build/recast/Recast.app` | `build/recast/recast.ipa` |
+| You built | Mac | iPhone and iPad | Android |
+| --- | --- | --- | --- |
+| one game | `build/<game>/<title>.app` | `build/<game>/<game>.ipa` | `build/<game>/<game>.apk` |
+| several games | `build/recast/Recast.app` | `build/recast/recast.ipa` | `build/recast/recast.apk` |
 
 `platform/mac/run.sh <game>` also plays a game straight from the checkout.
+
+## Android
+
+> **Untested on real hardware.** The Android builds have only been run in Google's Android emulator
+> (an Android 16 tablet image on an Apple Silicon Mac), never on a phone or tablet. They should work
+> on 64-bit ARM devices running Android 8 or later, but expect rough edges, and please open an issue
+> with what you find.
+
+Android builds the Age of Empires games so far; the Harry Potter games' renderer needs its shaders
+ported to Vulkan first, so `./build.sh` leaves them out of Android apps. The build needs the Android
+SDK with an NDK, build tools and a platform (with Android Studio, or
+`brew install --cask android-commandlinetools` and `sdkmanager "platforms;android-36"
+"build-tools;37.0.0" "ndk;30.0.16248370"`) and a JDK (`brew install openjdk`).
+
+The games' files are too big to put inside the app, so the APK holds only the code. After installing
+it (`adb install build/recast/recast.apk`, or by opening the APK on the device), copy each game's
+folder to the device: over USB, `platform/android/push_game.sh <game>`; or by hand, `gamedata/<game>`
+to `Android/data/local.recast.app/files/Games/<game>/Game` on the device's storage (with a game's own
+app, its app id in place of `local.recast.app`). The app shows only the games it finds there, and
+says where to put them if there are none. APKs are signed with a local debug key.
 
 ## Controls on iPhone and iPad
 

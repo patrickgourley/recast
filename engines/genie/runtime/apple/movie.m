@@ -1,6 +1,6 @@
 #import <AVFoundation/AVFoundation.h>
 
-#include "movie.h"
+#include "../win32/movie.h"
 
 struct Movie {
     AVAssetReader *reader;

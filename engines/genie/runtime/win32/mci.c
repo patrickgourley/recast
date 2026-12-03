@@ -1,8 +1,8 @@
-#include <AudioToolbox/AudioToolbox.h>
 #include <dirent.h>
 #include <pthread.h>
 #include <unistd.h>
 
+#include "audio_file.h"
 #include "win32.h"
 
 /* MCI "cdaudio" emulation. The original disc carried the in-game soundtrack
@@ -53,7 +53,8 @@ static uint32_t playing_device;
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static int16_t *pcm;
-static uint32_t pcm_frames, pcm_ready, pcm_pos;
+static uint32_t pcm_cap, pcm_ready, pcm_pos;
+static bool pcm_done;
 static int cur_track, end_track;
 static bool playing, paused;
 static uint32_t notify_hwnd;
@@ -85,68 +86,47 @@ typedef struct {
     uint64_t gen;
 } DecodeJob;
 
-/* Decodes a whole track to 16-bit stereo at the mix rate on a background
-   thread; the mixer may start playing as soon as the first frames land. */
+/* Decodes a whole track to 16-bit stereo at the mix rate on a background thread; the mixer may
+   start playing as soon as the first frames land. pcm is only touched under the lock, so a track
+   change can free it while this thread is still decoding. The file's stated length is only a
+   first guess at the size (Android may not know it), so pcm grows as needed. */
 static void *decode_thread(void *arg) {
     DecodeJob job = *(DecodeJob *)arg;
     free(arg);
-    CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)track_path[job.track],
-                                                           (CFIndex)strlen(track_path[job.track]), false);
-    ExtAudioFileRef f = NULL;
-    OSStatus st = ExtAudioFileOpenURL(url, &f);
-    CFRelease(url);
-    if (st) {
-        LOG("cdaudio: cannot open %s (%d)", track_path[job.track], (int)st);
-        return NULL;
-    }
-    AudioStreamBasicDescription src, dst = {.mSampleRate = MIX_RATE,
-                                            .mFormatID = kAudioFormatLinearPCM,
-                                            .mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
-                                            .mBytesPerPacket = 4,
-                                            .mFramesPerPacket = 1,
-                                            .mBytesPerFrame = 4,
-                                            .mChannelsPerFrame = 2,
-                                            .mBitsPerChannel = 16};
-    UInt32 sz = sizeof src;
-    SInt64 frames = 0;
-    ExtAudioFileGetProperty(f, kExtAudioFileProperty_FileDataFormat, &sz, &src);
-    sz = sizeof frames;
-    ExtAudioFileGetProperty(f, kExtAudioFileProperty_FileLengthFrames, &sz, &frames);
-    ExtAudioFileSetProperty(f, kExtAudioFileProperty_ClientDataFormat, sizeof dst, &dst);
-    uint32_t total = (uint32_t)((double)frames * MIX_RATE / (src.mSampleRate ? src.mSampleRate : MIX_RATE)) + 4096;
-    int16_t *buf = calloc(total, 4);
-
-    pthread_mutex_lock(&lock);
-    if (job.gen != decode_gen) {
-        pthread_mutex_unlock(&lock);
-        free(buf);
-        ExtAudioFileDispose(f);
-        return NULL;
-    }
-    free(pcm);
-    pcm = buf;
-    pcm_frames = total;
-    pcm_ready = 0;
-    pcm_pos = 0;
-    pthread_mutex_unlock(&lock);
-
+    uint32_t total = 0;
+    AudioFile *f = audio_file_open(track_path[job.track], MIX_RATE, &total);
+    if (!f) LOG("cdaudio: cannot open %s", track_path[job.track]);
+    enum { CHUNK = 16384 };
+    int16_t *chunk = malloc(CHUNK * 4);
     uint32_t done = 0;
-    while (done < total) {
-        UInt32 n = total - done < 16384 ? total - done : 16384;
-        AudioBufferList bl = {.mNumberBuffers = 1};
-        bl.mBuffers[0] = (AudioBuffer){.mNumberChannels = 2, .mDataByteSize = n * 4, .mData = buf + 2 * done};
-        if (ExtAudioFileRead(f, &n, &bl) || n == 0) break;
-        done += n;
+    for (bool first = true;; first = false) {
+        uint32_t n = f ? audio_file_read(f, chunk, CHUNK) : 0;
         pthread_mutex_lock(&lock);
         bool stale = job.gen != decode_gen;
-        if (!stale) pcm_ready = done;
+        if (!stale && first) {
+            free(pcm);
+            pcm_cap = total + 4096;
+            pcm = malloc((size_t)pcm_cap * 4);
+            pcm_ready = pcm_pos = 0;
+        }
+        if (!stale && n) {
+            if (pcm_ready + n > pcm_cap) {
+                pcm_cap = (pcm_ready + n) * 2;
+                pcm = realloc(pcm, (size_t)pcm_cap * 4);
+            }
+            memcpy(pcm + 2 * pcm_ready, chunk, (size_t)n * 4);
+            pcm_ready += n;
+        }
+        if (!stale && !n) pcm_done = true;
         pthread_mutex_unlock(&lock);
-        if (stale) break;
+        if (stale || !n) break;
+        done += n;
     }
-    pthread_mutex_lock(&lock);
-    if (job.gen == decode_gen) pcm_frames = done;
-    pthread_mutex_unlock(&lock);
-    ExtAudioFileDispose(f);
+    free(chunk);
+    if (f) {
+        audio_file_close(f);
+        LOG("cdaudio: decoded %s (%u seconds)", track_path[job.track], done / MIX_RATE);
+    }
     return NULL;
 }
 
@@ -155,7 +135,8 @@ static void start_track_locked(int track) {
     decode_gen++;
     free(pcm);
     pcm = NULL;
-    pcm_frames = pcm_ready = pcm_pos = 0;
+    pcm_cap = pcm_ready = pcm_pos = 0;
+    pcm_done = false;
     DecodeJob *job = malloc(sizeof *job);
     *job = (DecodeJob){track, decode_gen};
     pthread_t t;
@@ -165,16 +146,15 @@ static void start_track_locked(int track) {
 
 void cdaudio_mix(float *out, int frames, float gain) {
     pthread_mutex_lock(&lock);
-    if (!playing || paused || !pcm) {
+    if (!playing || paused || (!pcm && !pcm_done)) {
         pthread_mutex_unlock(&lock);
         return;
     }
-    int f = 0;
-    for (; f < frames && pcm_pos < pcm_ready; f++, pcm_pos++) {
+    for (int f = 0; f < frames && pcm_pos < pcm_ready; f++, pcm_pos++) {
         out[2 * f] += pcm[2 * pcm_pos] / 32768.0f * gain;
         out[2 * f + 1] += pcm[2 * pcm_pos + 1] / 32768.0f * gain;
     }
-    bool finished = pcm_pos >= pcm_frames && pcm_ready == pcm_frames;
+    bool finished = pcm_done && pcm_pos >= pcm_ready;
     if (finished) {
         int next = cur_track + 1;
         if (next < end_track && next <= track_count && track_path[next][0]) {
@@ -191,16 +171,11 @@ void cdaudio_mix(float *out, int frames, float gain) {
 
 static uint32_t track_seconds(int t) {
     if (t < 2 || t > track_count || !track_path[t][0]) return 0;
-    CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)track_path[t],
-                                                           (CFIndex)strlen(track_path[t]), false);
-    AudioFileID af;
-    Float64 secs = 0;
-    if (!AudioFileOpenURL(url, kAudioFileReadPermission, 0, &af)) {
-        UInt32 sz = sizeof secs;
-        AudioFileGetProperty(af, kAudioFilePropertyEstimatedDuration, &sz, &secs);
-        AudioFileClose(af);
-    }
-    CFRelease(url);
+    uint32_t frames = 0;
+    AudioFile *f = audio_file_open(track_path[t], MIX_RATE, &frames);
+    if (!f) return 0;
+    audio_file_close(f);
+    uint32_t secs = frames / MIX_RATE;
     return (uint32_t)secs;
 }
 
@@ -312,7 +287,8 @@ WINAPI_SHIM(WINMM, mciSendCommandA, 4) {
             decode_gen++;
             free(pcm);
             pcm = NULL;
-            pcm_frames = pcm_ready = pcm_pos = 0;
+            pcm_cap = pcm_ready = pcm_pos = 0;
+            pcm_done = false;
             if (dev == CD_DEVICE_ID) opened = false;
         }
         pthread_mutex_unlock(&lock);

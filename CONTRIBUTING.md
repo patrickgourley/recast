@@ -44,6 +44,20 @@ build (`EXE_BUILD`), its folder and registry key (`GENIE_DIR`, `GENIE_REGISTRY`)
 scrolling on iOS, its view functions (`VIEW_PAN`); `games/<id>/overrides.txt` lists the functions the
 runtime replaces, by address. Missing Windows functions live in `engines/genie/runtime/win32/`.
 
+The Genie runtime also builds for Android. What differs by platform sits behind small interfaces in
+`engines/genie/runtime/win32/` (`text.h`, `audio_file.h`, `movie.h`), implemented in `runtime/apple/`
+and `runtime/android/`; recast's own Android start-up is `recomp/runtime/android.inc`. To try a
+change on Android, with Google's emulator (or a device) attached:
+
+```sh
+platform/android/build_android.sh aoe2      # build/aoe2/aoe2.apk
+adb install -r build/aoe2/aoe2.apk
+platform/android/push_game.sh aoe2          # copy the game's files over, once
+```
+
+The game's log is at `Android/data/<app id>/files/Documents/recast.log` on the device
+(`adb shell cat /sdcard/Android/data/local.recast.aoe2/files/Documents/recast.log`).
+
 ## Code style
 
 Match the surrounding code. Comments explain why, not what; keep them for non-obvious constraints

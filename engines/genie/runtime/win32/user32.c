@@ -294,8 +294,16 @@ static void pump_sdl(void) {
             break;
         }
         case SDL_EVENT_TEXT_INPUT:
-            for (const char *s = ev.text.text; *s; s++)
-                if ((unsigned char)*s < 0x80) post(focus_hwnd ? focus_hwnd : main_hwnd, 0x0102, (uint8_t)*s, 1);
+            for (const char *s = ev.text.text; *s; s++) {
+                /* On-screen keyboards (Android's) send Enter as a newline: it confirms, as Return does. */
+                if (*s == '\n' || *s == '\r') {
+                    input_key(0x0D, true);
+                    post(focus_hwnd ? focus_hwnd : main_hwnd, 0x0102, 0x0D, 1);
+                    input_key(0x0D, false);
+                } else if ((unsigned char)*s < 0x80) {
+                    post(focus_hwnd ? focus_hwnd : main_hwnd, 0x0102, (uint8_t)*s, 1);
+                }
+            }
             break;
         case SDL_EVENT_MOUSE_MOTION:
             if (ev.motion.which == SDL_TOUCH_MOUSEID || ev.motion.which == SDL_PEN_MOUSEID) break;
