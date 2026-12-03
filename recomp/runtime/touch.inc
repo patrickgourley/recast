@@ -50,10 +50,14 @@ struct TouchLayout
 };
 
 static TouchLayout Layout;
-static TouchButton Buttons[6] = {
-	{ IconCast, GAME_KEY_CAST }, { IconJump, GAME_KEY_JUMP }, { IconPotion, GAME_KEY_POTION }, { IconMap, GAME_KEY_MAP },
-	{ IconMenu, GAME_KEY_MENU }, { IconSkip, GAME_KEY_SKIP } };
+static TouchButton Buttons[6] = { { IconCast }, { IconJump }, { IconPotion }, { IconMap }, { IconMenu }, { IconSkip } };
 enum { ButtonCast, ButtonJump, ButtonPotion, ButtonMap, ButtonMenu, ButtonSkip };
+
+static void TouchSetKeys()
+{
+	const int keys[6] = { GAME_KEY_CAST, GAME_KEY_JUMP, GAME_KEY_POTION, GAME_KEY_MAP, GAME_KEY_MENU, GAME_KEY_SKIP };
+	for (int i = 0; i < 6; i++) Buttons[i].vk = keys[i];
+}
 
 struct TouchStick
 {
@@ -73,7 +77,7 @@ struct TouchPointer
 {
 	bool active = false, touching = false, clickPending = false, pressed = false;
 	SDL_FingerID finger = 0;
-	float tx = 0, ty = 0;   // target, in the menu cursor's 640x480 space
+	float tx = 0, ty = 0;   // target, in the menu cursor's space (GAME_MENU_W x GAME_MENU_H)
 	uint32_t seq = 0, updates = 0;
 };
 static TouchPointer Pointer;
@@ -160,7 +164,7 @@ static bool ButtonShown(int i)
 	if (InMenu() || !Buttons[i].vk) return false;
 	if (InGesture()) return i == ButtonMenu;
 	if (InCutscene()) return i == ButtonSkip;
-	return i != ButtonSkip;
+	return i != ButtonSkip || GAME_SKIP_IN_PLAY;
 }
 
 static int ButtonAt(float x, float y)
@@ -177,8 +181,8 @@ static int ButtonAt(float x, float y)
 static void PointAt(float x, float y)
 {
 	const TouchLayout& L = Layout;
-	Pointer.tx = std::clamp((x - L.gx) / L.gw, 0.0f, 1.0f) * 640.0f;
-	Pointer.ty = std::clamp((y - L.gy) / L.gh, 0.0f, 1.0f) * 480.0f;
+	Pointer.tx = std::clamp((x - L.gx) / L.gw, 0.0f, 1.0f) * GAME_MENU_W;
+	Pointer.ty = std::clamp((y - L.gy) / L.gh, 0.0f, 1.0f) * GAME_MENU_H;
 	Pointer.active = true;
 	Pointer.updates = 0;
 }
@@ -482,10 +486,10 @@ static void TouchFrame()
 	if (!Pointer.active || Bridge.seq == Pointer.seq) return;
 	Pointer.seq = Bridge.seq;
 	Pointer.updates++;
-	// The console moves its cursor MouseScale (0.6) units per mouse pixel.
+	// The menu moves its cursor GAME_MENU_SCALE units per mouse pixel.
 	float ex = Pointer.tx - Bridge.mouseX, ey = Pointer.ty - Bridge.mouseY;
 	bool arrived = fabsf(ex) < 1.5f && fabsf(ey) < 1.5f;
-	if (!arrived) MoveMouse(ex / 0.6f, ey / 0.6f);
+	if (!arrived) MoveMouse(ex / GAME_MENU_SCALE, ey / GAME_MENU_SCALE);
 	if (!arrived && Pointer.updates < 8) return;
 	if (Pointer.clickPending) { Pointer.clickPending = false; HoldKey(1, true, Pointer.pressed); return; }
 	if (Pointer.pressed && !Pointer.touching) HoldKey(1, false, Pointer.pressed);
@@ -527,12 +531,7 @@ static bool OverlayInit(SDL_GPUCommandBuffer* cb)
 	if (OverlayPipe) return true;
 	if (OverlayFailed) return false;
 	OverlayFailed = true;
-	std::string path;
-#if TARGET_OS_IOS
-	path = std::string(SDL_GetBasePath()) + "controls.rgba";
-#else
-	path = getenv("RECOMP_CONTROLS") ? getenv("RECOMP_CONTROLS") : "";
-#endif
+	std::string path = getenv("RECOMP_CONTROLS") ? getenv("RECOMP_CONTROLS") : "";
 	FILE* f = path.empty() ? nullptr : fopen(path.c_str(), "rb");
 	if (!f) { fprintf(stderr, "recomp: no touch control art (%s)\n", path.c_str()); return false; }
 	uint32_t size[2] = {};

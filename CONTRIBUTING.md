@@ -7,8 +7,10 @@ Thanks for helping! Bug reports, fixes, new controls, new platforms and new game
 - **Never commit game files**, or anything derived from them: extracted data, recompiled output or
   built apps. `gamedata/` and `build/` are git-ignored; keep it that way. Everyone builds from their
   own copy of the game.
-- **No copy-protection removal.** recast replaces a game's protected launcher with its own and only
-  recompiles code that ships unprotected. If a game only exists as protected code, it's out of scope.
+- **No copy-protection removal.** recast never decrypts or bypasses copy protection, and the repo
+  never includes, links to or explains anything that does. It replaces a protected launcher with its
+  own, and recompiles only program code that the player supplies in readable form: if a game's
+  program is encrypted, recast says so and stops.
 - Keep changes focused, and describe how you tested them (which game, Mac or iPhone/iPad).
 
 ## Getting set up
@@ -33,7 +35,8 @@ Headless runs are handy for testing without a window: `RECOMP_HEADLESS=1`, plus
    and raw CD images).
 3. Run `./build.sh <id> <disc>` and fix what's missing. The runtime stops with
    `unimplemented import DLL!Function` when a game calls a Windows function it doesn't provide yet;
-   those live in `recomp/runtime/` (`runtime.cpp`, `gui.inc`, `sync.inc`, `winmm.inc`, `d3d7.inc`, ...).
+   those live in `recomp/runtime/` (`runtime.cpp`, `crt.inc`, `gui.inc`, `sync.inc`, `winmm.inc`, `d3d7.inc`,
+   `d3d8.inc`, `dinput.inc`, ...). Unreal Engine 2 games set `ENGINE=ue2` in their `game.conf`.
 
 ## Code style
 

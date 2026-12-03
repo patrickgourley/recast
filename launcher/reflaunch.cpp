@@ -226,6 +226,9 @@ class FOutputDevice
 {
 public:
 	virtual void Serialize(const TCHAR* V, INT Event) = 0;
+#ifdef GAME_UE2
+	virtual void Flush() {}
+#endif
 };
 
 class FOutputDeviceError : public FOutputDevice
@@ -242,6 +245,13 @@ public:
 	virtual void EndSlowTask() = 0;
 	virtual UBOOL StatusUpdatef(INT Numerator, INT Denominator, const TCHAR* Fmt, ...) = 0;
 	virtual void SetContext(void* Supplier) = 0;
+#ifdef GAME_UE2
+	virtual void MapCheck_Show() {}
+	virtual void MapCheck_ShowConditionally() {}
+	virtual void MapCheck_Hide() {}
+	virtual void MapCheck_Clear() {}
+	virtual void MapCheck_Add(INT Type, void* Actor, const TCHAR* Message) {}
+#endif
 };
 
 class FMalloc
@@ -250,18 +260,26 @@ public:
 	virtual void* Malloc(DWORD Count, const TCHAR* Tag) = 0;
 	virtual void* Realloc(void* Original, DWORD Count, const TCHAR* Tag) = 0;
 	virtual void Free(void* Original) = 0;
+#ifndef GAME_UE2
 	virtual INT MemSize(void* Original) = 0;
 	virtual void SetTag(const TCHAR* Tag) = 0;
 	virtual const TCHAR* GetTag() = 0;
+#endif
 	virtual void DumpAllocs() = 0;
 	virtual void HeapCheck() = 0;
 	virtual void Init() = 0;
 	virtual void Exit() = 0;
+#ifdef GAME_UE2
+	virtual void DumpMemory() {}
+#endif
 };
 
 class FFileManager
 {
 public:
+#ifdef GAME_UE2
+	virtual void Init(UBOOL Startup) = 0;
+#endif
 	virtual void* CreateFileReader(const TCHAR* Filename, DWORD ReadFlags, FOutputDevice* Error) = 0;
 	virtual void* CreateFileWriter(const TCHAR* Filename, DWORD WriteFlags, FOutputDevice* Error) = 0;
 	virtual INT FileSize(const TCHAR* Filename) = 0;
@@ -275,7 +293,9 @@ public:
 	virtual FArray FindFiles(const TCHAR* Filename, UBOOL Files, UBOOL Directories) = 0;
 	virtual UBOOL SetDefaultDirectory(const TCHAR* Filename) = 0;
 	virtual FString GetDefaultDirectory() = 0;
+#ifndef GAME_UE2
 	virtual void Init(UBOOL Startup) = 0;
+#endif
 };
 
 // MSVC lays out overloads in reverse declaration order, so the FString& GetString is declared
@@ -298,6 +318,9 @@ public:
 	virtual void SetString(const TCHAR* Section, const TCHAR* Key, const TCHAR* Value, const TCHAR* Filename) = 0;
 	virtual void Flush(UBOOL Read, const TCHAR* Filename) = 0;
 	virtual void UnloadFile(const TCHAR* Filename) = 0;
+#ifdef GAME_UE2
+	virtual void Detach(const TCHAR* Filename) {}
+#endif
 	virtual void Init(const TCHAR* InSystem, const TCHAR* InUser, UBOOL RequireConfig) = 0;
 	virtual void Exit() = 0;
 	virtual void Dump(FOutputDevice& Ar) = 0;
@@ -375,9 +398,11 @@ public:
 	void* Malloc(DWORD Count, const TCHAR*) override { return MemAlloc(Count); }
 	void* Realloc(void* Original, DWORD Count, const TCHAR*) override { return MemRealloc(Original, Count); }
 	void Free(void* Original) override { MemFree(Original); }
+#ifndef GAME_UE2
 	INT MemSize(void* Original) override { return Original ? (INT)HeapSize(Heap, 0, Original) : 0; }
 	void SetTag(const TCHAR* Tag) override { tag = Tag; }
 	const TCHAR* GetTag() override { return tag; }
+#endif
 	void DumpAllocs() override {}
 	void HeapCheck() override {}
 	void Init() override {}
@@ -388,9 +413,18 @@ public:
 // File manager. Readers reuse the engine's own FBufferReader over a whole-file buffer; writes are
 // refused so the reference run can never modify the original game data.
 
+// FArchive's size and virtual slots, from Core's FArchive constructor and exported vtable. UE2 adds
+// fields and the AtStopper/SetStopper virtuals before Seek, and drops StreamAr.
+#ifdef GAME_UE2
+static const INT ArchiveSize = 0x40, ArSlotSeek = 15, ArSlotFlush = 19, ArSlotClose = 20, ArSlotCount = 22;
+#else
+static const INT ArchiveSize = 0x30, ArSlotSeek = 13, ArSlotFlush = 18, ArSlotClose = 19, ArSlotCount = 21;
+#endif
+static const INT ArSlotTell = 10, ArSlotTotalSize = 11;
+
 struct OwnedBufferReader
 {
-	BYTE reader[0x38];
+	BYTE reader[ArchiveSize + 8];
 	FArray bytes;
 };
 
@@ -412,7 +446,7 @@ static void* __fastcall ReaderDeletingDtor(void* self, void*, DWORD flags)
 // Field offsets come from FArchive's constructor: ArIsSaving at 0x14, ArIsPersistent at 0x1c.
 struct FileWriterArchive
 {
-	BYTE archive[0x30];
+	BYTE archive[ArchiveSize];
 	HANDLE file;
 	INT pos;
 	INT size;
@@ -501,7 +535,7 @@ static bool TraceReader;
 static void __fastcall TracedReaderSerialize(void* self, void*, void* data, INT length)
 {
 	OwnedBufferReader* r = (OwnedBufferReader*)self;
-	INT pos = *(INT*)(r->reader + 0x34);
+	INT pos = *(INT*)(r->reader + ArchiveSize + 4);
 	if (TraceReader && r->bytes.ArrayNum < 200000)
 	{
 		TextBuf t; t.Add(L"pos ").AddInt(pos).Add(L" len ").AddInt(length).Add(L" size ").AddInt(r->bytes.ArrayNum);
@@ -1011,11 +1045,24 @@ typedef void* (__cdecl* StaticClassFn)();
 
 typedef void (__cdecl* AppInitFn)(const TCHAR*, const TCHAR*, FMalloc*, FOutputDevice*, FOutputDeviceError*, FFeedbackContext*, FFileManager*, FConfigCache* (__cdecl*)(), UBOOL);
 typedef void* (__cdecl* StaticLoadClassFn)(void* BaseClass, void* Outer, const TCHAR* Name, const TCHAR* Filename, DWORD Flags, void* Sandbox);
+#ifdef GAME_UE2
+typedef void* (__cdecl* StaticConstructObjectFn)(void* Class, void* Outer, INT Name, DWORD Flags, void* Template, FOutputDevice* Error, void* SubobjectRoot);
+static const char* StaticConstructObjectName = "?StaticConstructObject@UObject@@SAPAV1@PAVUClass@@PAV1@VFName@@K1PAVFOutputDevice@@1@Z";
+#else
 typedef void* (__cdecl* StaticConstructObjectFn)(void* Class, void* Outer, INT Name, DWORD Flags, void* Template, FOutputDevice* Error);
+static const char* StaticConstructObjectName = "?StaticConstructObject@UObject@@SAPAV1@PAVUClass@@PAV1@VFName@@K1PAVFOutputDevice@@@Z";
+#endif
 typedef void (__cdecl* VoidFn)();
 typedef const TCHAR* (__cdecl* StrFn)();
 
 typedef UBOOL (__fastcall* EngineExecFn)(void* self, void*, const TCHAR* cmd, FOutputDevice* out);
+// UGameEngine's virtual slots, and where its FExec subobject sits (MSVC passes that as this to
+// Exec); UE2 has five more UObject virtuals.
+#ifdef GAME_UE2
+static const INT EngineSlotTick = 27, EngineSlotInit = 28, EngineSlotMaxTickRate = 42, EngineExecOffset = 0x2c;
+#else
+static const INT EngineSlotTick = 22, EngineSlotInit = 26, EngineSlotMaxTickRate = 37, EngineExecOffset = 0x28;
+#endif
 static EngineExecFn EngineExec;
 
 // REFLAUNCH_EXEC=frame:command;frame:command  runs console commands through UGameEngine::Exec.
@@ -1039,8 +1086,7 @@ static void RunScriptedExec(void* engine, INT frame, FOutputDevice* out)
 			memcpy(cmd, colon + 1, n * 2); cmd[n] = 0;
 			LogLine(L"reflaunch: exec", cmd);
 			if (StrIEqN(cmd, L"!trigger ", 9) && ScriptBridge) { ScriptBridge->TriggerAll(ScriptCore, cmd + 9); p = *end ? end + 1 : end; continue; }
-			// UGameEngine::Exec overrides FExec, whose subobject sits at +0x28 (MSVC passes that as this).
-			EngineExec((BYTE*)engine + 0x28, 0, cmd, out);
+			EngineExec((BYTE*)engine + EngineExecOffset, 0, cmd, out);
 		}
 		p = *end ? end + 1 : end;
 	}
@@ -1096,18 +1142,18 @@ extern "C" void __cdecl start()
 	if (TraceReader)
 	{
 		OrigReaderSerialize = (ArSerializeFn)ReaderVTable[1]; ReaderVTable[1] = (void*)&TracedReaderSerialize;
-		OrigReaderSeek = (ArSeekFn)ReaderVTable[13]; ReaderVTable[13] = (void*)&TracedReaderSeek;
+		OrigReaderSeek = (ArSeekFn)ReaderVTable[ArSlotSeek]; ReaderVTable[ArSlotSeek] = (void*)&TracedReaderSeek;
 	}
 	ArchiveCtor = (ArchiveCtorFn)Need(core, "??0FArchive@@QAE@XZ");
 	ArchiveVTable = (void**)Need(core, "??_7FArchive@@6B@");
-	for (INT i = 0; i < 21; i++) WriterVTable[i] = ArchiveVTable[i];
+	for (INT i = 0; i < ArSlotCount; i++) WriterVTable[i] = ArchiveVTable[i];
 	WriterVTable[0] = (void*)&WriterDeletingDtor;
 	WriterVTable[1] = (void*)&WriterSerialize;
-	WriterVTable[10] = (void*)&WriterTell;
-	WriterVTable[11] = (void*)&WriterTotalSize;
-	WriterVTable[13] = (void*)&WriterSeek;
-	WriterVTable[18] = (void*)&WriterFlush;
-	WriterVTable[19] = (void*)&WriterClose;
+	WriterVTable[ArSlotTell] = (void*)&WriterTell;
+	WriterVTable[ArSlotTotalSize] = (void*)&WriterTotalSize;
+	WriterVTable[ArSlotSeek] = (void*)&WriterSeek;
+	WriterVTable[ArSlotFlush] = (void*)&WriterFlush;
+	WriterVTable[ArSlotClose] = (void*)&WriterClose;
 	WriterVTable[6] = (void*)&WriterSerializeObject;
 	WriterVTable[7] = (void*)&WriterSerializeName;
 
@@ -1166,14 +1212,18 @@ extern "C" void __cdecl start()
 
 	StaticClassFn gameEngineClass = (StaticClassFn)Need(engine, "?StaticClass@UGameEngine@@SAPAVUClass@@XZ");
 	StaticLoadClassFn staticLoadClass = (StaticLoadClassFn)Need(core, "?StaticLoadClass@UObject@@SAPAVUClass@@PAV2@PAV1@PBG2KPAVUPackageMap@@@Z");
-	StaticConstructObjectFn construct = (StaticConstructObjectFn)Need(core, "?StaticConstructObject@UObject@@SAPAV1@PAVUClass@@PAV1@VFName@@K1PAVFOutputDevice@@@Z");
+	StaticConstructObjectFn construct = (StaticConstructObjectFn)Need(core, StaticConstructObjectName);
 	StaticClassFn transient = (StaticClassFn)Need(core, "?GetTransientPackage@UObject@@SAPAVUPackage@@XZ");
 
 	void* engineClass = staticLoadClass(gameEngineClass(), 0, L"ini:Engine.Engine.GameEngine", 0, 1, 0);
+#ifdef GAME_UE2
+	void* gameEngine = construct(engineClass, transient(), 0, 0, 0, &Error, 0);
+#else
 	void* gameEngine = construct(engineClass, transient(), 0, 0, 0, &Error);
+#endif
 	void** vt = *(void***)gameEngine;
 	Print(L"reflaunch: engine constructed, calling Init\n");
-	((EngineInitFn)vt[26])(gameEngine, 0);
+	((EngineInitFn)vt[EngineSlotInit])(gameEngine, 0);
 	Print(L"reflaunch: engine initialised\n");
 
 	EngineExec = (EngineExecFn)GetProcAddress(engine, "?Exec@UGameEngine@@UAEHPBGAAVFOutputDevice@@@Z");
@@ -1204,7 +1254,7 @@ extern "C" void __cdecl start()
 		last = now;
 		FeedScriptedInput(frame + 1);
 		RunScriptedExec(gameEngine, frame + 1, &Log);
-		((EngineTickFn)vt[22])(gameEngine, 0, delta);
+		((EngineTickFn)vt[EngineSlotTick])(gameEngine, 0, delta);
 		trace.AfterTick(frame, delta);
 		bridge.AfterTick(frame);
 		frame++;
@@ -1219,7 +1269,7 @@ extern "C" void __cdecl start()
 
 		if (fixedStep <= 0)
 		{
-			float maxRate = ((EngineMaxTickFn)vt[37])(gameEngine, 0);
+			float maxRate = ((EngineMaxTickFn)vt[EngineSlotMaxTickRate])(gameEngine, 0);
 			if (maxRate > 0)
 			{
 				QueryPerformanceCounter(&now);

@@ -1,6 +1,7 @@
 // iPhone and iPad support. Included into runtime.cpp on iOS only.
-// The game data ships inside the app bundle (read-only, Game/), the launcher executable next to it,
-// and "My Documents" (settings, saves, the log) is the app's Documents folder, visible in Files.
+// Each game ships inside the app bundle as Games/<id>/ (read-only): its data in Game/, the launcher
+// executable and the touch-control art. "My Documents" (settings, saves, the log) is the app's
+// Documents folder, visible in Files and shared by the games, which keep their settings apart.
 #include <SDL3/SDL_main.h>
 static void IosPrepareEnvironment()
 {
@@ -12,10 +13,7 @@ static void IosPrepareEnvironment()
 	dup2(fileno(stderr), fileno(stdout));
 	setvbuf(stderr, nullptr, _IOLBF, 0);
 	setvbuf(stdout, nullptr, _IOLBF, 0);
-	std::string game = bundle + "Game";
-	setenv("RECOMP_GAME", game.c_str(), 1);
 	setenv("RECOMP_DOCS", docs.c_str(), 1);
-	setenv("RECOMP_EXE", (bundle + GAME_EXE).c_str(), 1);
 	setenv("REFLAUNCH_NO_WINDOW", "1", 1);
 	SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
 	// Touches and the Pencil are handled directly (touch.inc), not as pretend mouse input.

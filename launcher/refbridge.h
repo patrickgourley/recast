@@ -46,8 +46,15 @@ struct RefBridge
 	void* console = 0;
 	void* hud = 0;
 	INT scanFrame = -1000;
+#ifdef GAME_UE2
+	// UE2: menus are the GUIController's (active while a menu is open; MouseX/Y in screen pixels), and
+	// KnowWonder's game flags cutscenes.
+	BridgeProp consoleProps[5] = { { L"bActive" }, { L"" }, { L"" }, { L"MouseX" }, { L"MouseY" } };
+	BridgeProp hudProps[1] = { { L"bInCutscene" } };
+#else
 	BridgeProp consoleProps[5] = { { L"bUWindowActive" }, { L"bMenuMode" }, { L"bInGameMenuUp" }, { L"MouseX" }, { L"MouseY" } };
 	BridgeProp hudProps[1] = { { L"bCutSceneMode" } };
+#endif
 	// HP2 views the world through its own camera actor (BaseCam), not the player's ViewRotation.
 	BridgeProp playerProps[2] = { { L"Rotation" }, { L"FovAngle" } };
 	BridgeState state;
@@ -104,6 +111,7 @@ struct RefBridge
 	{
 		for (INT i = 0; i < count; i++)
 		{
+			if (!props[i].name[0]) continue;
 			for (INT c = 0; c < classCount && !props[i].prop; c++)
 				if (void* cls = FindClass(classes[c]))
 					if (void* p = findObject(propertyClass, cls, props[i].name, 0)) { props[i].prop = p; props[i].owner = cls; }
@@ -220,6 +228,16 @@ struct RefBridge
 			scanFrame = frame;
 			if (!consoleClass)
 			{
+#ifdef GAME_UE2
+				const TCHAR* consoles[] = { L"GUIController", L"BaseGUIController" };
+				const TCHAR* huds[] = { L"KWHeroController", L"KWGame" };
+				const TCHAR* players[] = { L"Actor", L"PlayerController", L"Controller" };
+				Resolve(consoleProps, 5, consoles, 2);
+				Resolve(hudProps, 1, huds, 2);
+				Resolve(playerProps, 2, players, 3);
+				playerClass = FindClass(L"PlayerController");
+				consoleClass = FindClass(L"GUIController");
+#else
 				const TCHAR* consoles[] = { L"HPConsole", L"baseConsole", L"WindowConsole", L"Console" };
 				const TCHAR* huds[] = { L"baseHUD", L"HUD" };
 				const TCHAR* players[] = { L"Actor", L"PlayerPawn" };
@@ -227,8 +245,9 @@ struct RefBridge
 				Resolve(hudProps, 1, huds, 2);
 				Resolve(playerProps, 2, players, 1);
 				playerClass = FindClass(L"PlayerPawn");
-				cameraClass = FindClass(L"BaseCam");
 				consoleClass = FindClass(L"Console");
+#endif
+				cameraClass = FindClass(L"BaseCam");
 				hudClass = hudProps[0].owner;
 				state.found = 0;
 				for (INT i = 0; i < 5; i++) if (consoleProps[i].prop) state.found |= 1 << i;

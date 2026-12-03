@@ -28,6 +28,7 @@ struct DSurface
 	uint32_t palette = 0;            // IDirectDrawPalette for 8-bit palettized textures
 	uint32_t fourcc = 0;             // DXT1..DXT5 compressed surfaces
 	bool dirty = true;
+	bool renderTarget = false;       // drawn into on the GPU (render-to-texture), never uploaded
 	SDL_GPUTexture* tex = nullptr;   // on the root only
 	uint32_t texW = 0, texH = 0;
 	int refs = 1;
@@ -58,13 +59,14 @@ static uint32_t NewComObject(ComKind kind)
 // ---------------------------------------------------------------------------------------------
 // Recorded frame
 
-struct HostVertex { float pos[4]; uint8_t diffuse[4]; uint8_t specular[4]; float uv0[2]; float uv1[2]; };
+// Texture coordinates are (u, v, q): projected coordinates are divided per pixel, as D3D does.
+struct HostVertex { float pos[4]; uint8_t diffuse[4]; uint8_t specular[4]; float uv0[3] = { 0, 0, 1 }; float uv1[3] = { 0, 0, 1 }; };
 
 struct FragUniforms
 {
 	int32_t colorop[4], colorarg1[4], colorarg2[4];
 	int32_t alphaop[4], alphaarg1[4], alphaarg2[4];
-	int32_t texcoord[4];
+	int32_t border[4];               // per stage: 1 for U, 2 for V addressed D3DTADDRESS_BORDER
 	int32_t misc[4];                 // texmask, alphafunc, fog enable, specular enable
 	float alpharef[4];
 	float fogColor[4];
@@ -95,6 +97,10 @@ struct DrawCmd
 
 static std::vector<HostVertex> FrameVerts;
 static std::vector<DrawCmd> FrameCmds;
+// Draws into textures (render-to-texture), in the order the game made them; each pass targets the
+// top level of a texture.
+struct TargetPass { uint32_t target; std::vector<DrawCmd> cmds; };
+static std::vector<TargetPass> TargetPasses;
 static uint32_t RS[256];
 static uint32_t TSS[8][32];
 static uint32_t StageTex[8];
@@ -190,6 +196,36 @@ static HostVertex ConvertVertex(uint32_t p, uint32_t fvf, const float* wvp)
 
 static uint32_t SurfaceRoot(uint32_t s) { auto it = Surfaces.find(s); return it == Surfaces.end() ? 0 : it->second.root; }
 
+static void SnapshotDrawState(DrawCmd& cmd)
+{
+	cmd.pipe.blend = RS[27] ? 1 : 0;
+	cmd.pipe.src = (uint8_t)RS[19]; cmd.pipe.dst = (uint8_t)RS[20];
+	cmd.pipe.zenable = RS[7] ? 1 : 0; cmd.pipe.zwrite = RS[14] ? 1 : 0; cmd.pipe.zfunc = (uint8_t)RS[23];
+	cmd.pipe.cull = (uint8_t)RS[22]; cmd.pipe.zbias = (uint8_t)std::min<uint32_t>(RS[47], 16);
+	uint32_t texmask = 0;
+	for (int s = 0; s < 2; s++)
+	{
+		cmd.tex[s] = SurfaceRoot(StageTex[s]);
+		if (cmd.tex[s]) texmask |= 1u << s;
+		cmd.samp[s] = { (uint8_t)TSS[s][16], (uint8_t)TSS[s][17], (uint8_t)TSS[s][18], (uint8_t)TSS[s][13], (uint8_t)TSS[s][14] };
+	}
+	FragUniforms& u = cmd.u;
+	for (int s = 0; s < 4; s++)
+	{
+		u.colorop[s] = (int)TSS[s][1]; u.colorarg1[s] = (int)TSS[s][2]; u.colorarg2[s] = (int)TSS[s][3];
+		u.alphaop[s] = (int)TSS[s][4]; u.alphaarg1[s] = (int)TSS[s][5]; u.alphaarg2[s] = (int)TSS[s][6];
+		u.border[s] = (TSS[s][13] == 4 ? 1 : 0) | (TSS[s][14] == 4 ? 2 : 0);
+	}
+	u.misc[0] = (int)texmask;
+	u.misc[1] = RS[15] ? (int)RS[25] : 8;
+	u.misc[2] = RS[28] ? 1 : 0;
+	u.misc[3] = RS[29] ? 1 : 0;
+	u.alpharef[0] = (float)(RS[24] & 0xFF) / 255.0f;
+	auto unpack = [](uint32_t c, float* out) { out[0] = ((c >> 16) & 0xFF) / 255.0f; out[1] = ((c >> 8) & 0xFF) / 255.0f; out[2] = (c & 0xFF) / 255.0f; out[3] = (c >> 24) / 255.0f; };
+	unpack(RS[34], u.fogColor);
+	unpack(RS[60], u.tfactor);
+}
+
 static std::map<std::string, int> DrawStats;
 static void ConvertSurface(const struct DSurface& s, std::vector<uint32_t>& out);
 static void RecordDraw(uint32_t primType, uint32_t fvf, uint32_t verts, uint32_t nverts, const std::vector<uint32_t>* indices)
@@ -249,32 +285,7 @@ static void RecordDraw(uint32_t primType, uint32_t fvf, uint32_t verts, uint32_t
 		if (!done[i]) { converted[i] = vertexAt(i); done[i] = true; }
 		FrameVerts.push_back(converted[i]);
 	}
-	cmd.pipe.blend = RS[27] ? 1 : 0;
-	cmd.pipe.src = (uint8_t)RS[19]; cmd.pipe.dst = (uint8_t)RS[20];
-	cmd.pipe.zenable = RS[7] ? 1 : 0; cmd.pipe.zwrite = RS[14] ? 1 : 0; cmd.pipe.zfunc = (uint8_t)RS[23];
-	cmd.pipe.cull = (uint8_t)RS[22]; cmd.pipe.zbias = (uint8_t)std::min<uint32_t>(RS[47], 16);
-	uint32_t texmask = 0;
-	for (int s = 0; s < 2; s++)
-	{
-		cmd.tex[s] = SurfaceRoot(StageTex[s]);
-		if (cmd.tex[s]) texmask |= 1u << s;
-		cmd.samp[s] = { (uint8_t)TSS[s][16], (uint8_t)TSS[s][17], (uint8_t)TSS[s][18], (uint8_t)TSS[s][13], (uint8_t)TSS[s][14] };
-	}
-	FragUniforms& u = cmd.u;
-	for (int s = 0; s < 4; s++)
-	{
-		u.colorop[s] = (int)TSS[s][1]; u.colorarg1[s] = (int)TSS[s][2]; u.colorarg2[s] = (int)TSS[s][3];
-		u.alphaop[s] = (int)TSS[s][4]; u.alphaarg1[s] = (int)TSS[s][5]; u.alphaarg2[s] = (int)TSS[s][6];
-		u.texcoord[s] = (int)(TSS[s][11] & 3);
-	}
-	u.misc[0] = (int)texmask;
-	u.misc[1] = RS[15] ? (int)RS[25] : 8;
-	u.misc[2] = RS[28] ? 1 : 0;
-	u.misc[3] = RS[29] ? 1 : 0;
-	u.alpharef[0] = (float)(RS[24] & 0xFF) / 255.0f;
-	auto unpack = [](uint32_t c, float* out) { out[0] = ((c >> 16) & 0xFF) / 255.0f; out[1] = ((c >> 8) & 0xFF) / 255.0f; out[2] = (c & 0xFF) / 255.0f; out[3] = (c >> 24) / 255.0f; };
-	unpack(RS[34], u.fogColor);
-	unpack(RS[60], u.tfactor);
+	SnapshotDrawState(cmd);
 	FrameCmds.push_back(cmd);
 }
 
@@ -302,12 +313,17 @@ static SDL_GPUTextureFormat GpuSwapFormat = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM
 static const char* GpuShaderSource = R"MSL(
 #include <metal_stdlib>
 using namespace metal;
-struct VIn { float4 pos [[attribute(0)]]; float4 diffuse [[attribute(1)]]; float4 specular [[attribute(2)]]; float2 uv0 [[attribute(3)]]; float2 uv1 [[attribute(4)]]; };
-struct VOut { float4 pos [[position]]; float4 diffuse; float4 specular; float2 uv0; float2 uv1; };
+struct VIn { float4 pos [[attribute(0)]]; float4 diffuse [[attribute(1)]]; float4 specular [[attribute(2)]]; float3 uv0 [[attribute(3)]]; float3 uv1 [[attribute(4)]]; };
+struct VOut { float4 pos [[position]]; float4 diffuse; float4 specular; float3 uv0; float3 uv1; };
 vertex VOut vs_main(VIn in [[stage_in]]) {
 	VOut o; o.pos = in.pos; o.diffuse = in.diffuse.bgra; o.specular = in.specular.bgra; o.uv0 = in.uv0; o.uv1 = in.uv1; return o;
 }
-struct FragU { int4 colorop, colorarg1, colorarg2, alphaop, alphaarg1, alphaarg2, texcoord, misc; float4 alpharef, fogColor, tfactor; };
+struct FragU { int4 colorop, colorarg1, colorarg2, alphaop, alphaarg1, alphaarg2, border, misc; float4 alpharef, fogColor, tfactor; };
+// D3DTADDRESS_BORDER, which Metal samplers can't express here: outside the texture is transparent black.
+static float4 bordered(float4 texel, float2 uv, int border) {
+	bool outside = ((border & 1) && (uv.x < 0.0 || uv.x > 1.0)) || ((border & 2) && (uv.y < 0.0 || uv.y > 1.0));
+	return outside ? float4(0.0) : texel;
+}
 static float4 arg(int a, float4 diffuse, float4 current, float4 tex, float4 tfactor, float4 specular) {
 	float4 r;
 	switch (a & 0xF) { case 0: r = diffuse; break; case 1: r = current; break; case 2: r = tex; break; case 3: r = tfactor; break; case 4: r = specular; break; default: r = current; break; }
@@ -340,8 +356,9 @@ static float4 op(int o, float4 a1, float4 a2, float4 diffuse, float4 current, fl
 }
 fragment float4 fs_main(VOut in [[stage_in]], texture2d<float> t0 [[texture(0)]], texture2d<float> t1 [[texture(1)]],
                         sampler s0 [[sampler(0)]], sampler s1 [[sampler(1)]], constant FragU& u [[buffer(0)]]) {
-	float4 tex0 = (u.misc.x & 1) ? t0.sample(s0, in.uv0) : float4(1.0);
-	float4 tex1 = (u.misc.x & 2) ? t1.sample(s1, in.uv1) : float4(1.0);
+	float2 uv0 = in.uv0.xy / in.uv0.z, uv1 = in.uv1.xy / in.uv1.z;
+	float4 tex0 = (u.misc.x & 1) ? bordered(t0.sample(s0, uv0), uv0, u.border.x) : float4(1.0);
+	float4 tex1 = (u.misc.x & 2) ? bordered(t1.sample(s1, uv1), uv1, u.border.y) : float4(1.0);
 	float4 current = in.diffuse;
 	for (int s = 0; s < 2; s++) {
 		int cop = u.colorop[s];
@@ -474,8 +491,8 @@ static SDL_GPUGraphicsPipeline* GpuPipeline(const PipelineKey& k)
 		{ 0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, offsetof(HostVertex, pos) },
 		{ 1, 0, SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4_NORM, offsetof(HostVertex, diffuse) },
 		{ 2, 0, SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4_NORM, offsetof(HostVertex, specular) },
-		{ 3, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, offsetof(HostVertex, uv0) },
-		{ 4, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, offsetof(HostVertex, uv1) },
+		{ 3, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, offsetof(HostVertex, uv0) },
+		{ 4, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, offsetof(HostVertex, uv1) },
 	};
 	SDL_GPUColorTargetDescription ctd = {};
 	ctd.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
@@ -489,12 +506,18 @@ static SDL_GPUGraphicsPipeline* GpuPipeline(const PipelineKey& k)
 	pi.vertex_input_state.vertex_attributes = attrs; pi.vertex_input_state.num_vertex_attributes = 5;
 	pi.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
 	pi.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+	// SDL defaults to clamping depth; D3D clips at the near plane, without which triangles that pass
+	// behind the camera smear across the screen.
+	pi.rasterizer_state.enable_depth_clip = true;
 	// Screen-space y is flipped into NDC, which reverses D3D's clockwise-front winding.
 	static const bool noCull = getenv("RECOMP_NOCULL") != nullptr;
 	pi.rasterizer_state.cull_mode = (k.cull == 1 || noCull) ? SDL_GPU_CULLMODE_NONE : SDL_GPU_CULLMODE_BACK;
-	pi.rasterizer_state.front_face = k.cull == 3 ? SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE : SDL_GPU_FRONTFACE_CLOCKWISE;
+	// D3DCULL_CCW (3) culls triangles that wind counter-clockwise on screen, keeping clockwise ones;
+	// Metal's winding is in the same (y-down) window space.
+	pi.rasterizer_state.front_face = k.cull == 3 ? SDL_GPU_FRONTFACE_CLOCKWISE : SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
 	if (k.zbias) { pi.rasterizer_state.enable_depth_bias = true; pi.rasterizer_state.depth_bias_constant_factor = -(float)k.zbias * 4.0f; pi.rasterizer_state.depth_bias_slope_factor = -(float)k.zbias * 0.5f; }
-	pi.depth_stencil_state.enable_depth_test = k.zenable;
+	static const bool noDepth = getenv("RECOMP_NODEPTH") != nullptr;
+	pi.depth_stencil_state.enable_depth_test = k.zenable && !noDepth;
 	pi.depth_stencil_state.enable_depth_write = k.zenable && k.zwrite;
 	pi.depth_stencil_state.compare_op = CompareOp(k.zfunc);
 	pi.target_info.color_target_descriptions = &ctd; pi.target_info.num_color_targets = 1;
@@ -611,6 +634,7 @@ static void ConvertSurface(const DSurface& s, std::vector<uint32_t>& out)
 static void GpuUploadTexture(SDL_GPUCopyPass* cp, std::vector<SDL_GPUTransferBuffer*>& temps, uint32_t rootObj)
 {
 	DSurface& root = Surfaces[rootObj];
+	if (root.renderTarget) return;
 	bool anyDirty = false;
 	for (uint32_t s = rootObj; s; s = Surfaces[s].nextMip) anyDirty |= Surfaces[s].dirty;
 	if (!anyDirty && root.tex) return;
@@ -662,10 +686,89 @@ static bool GpuSaveShot(SDL_GPUCommandBuffer* cb);
 static void TouchOverlayPrepare(SDL_GPUCommandBuffer* cb);
 static void TouchOverlayDraw(SDL_GPUCommandBuffer* cb, SDL_GPURenderPass* rp, uint32_t sw, uint32_t sh);
 
+// Replays recorded commands onto a colour and depth target: a render pass per run of draws, each
+// started by the clears before it.
+static void GpuRunCommands(SDL_GPUCommandBuffer* cb, SDL_GPUTexture* color, SDL_GPUTexture* depth, uint32_t w, uint32_t h, const std::vector<DrawCmd>& cmds)
+{
+	size_t i = 0;
+	bool firstPass = true;
+	while (i < cmds.size() || firstPass)
+	{
+		SDL_GPUColorTargetInfo ct = {};
+		ct.texture = color; ct.load_op = SDL_GPU_LOADOP_LOAD; ct.store_op = SDL_GPU_STOREOP_STORE;
+		SDL_GPUDepthStencilTargetInfo dt = {};
+		dt.texture = depth; dt.load_op = SDL_GPU_LOADOP_LOAD; dt.store_op = SDL_GPU_STOREOP_STORE;
+		dt.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE; dt.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+		if (firstPass) { dt.load_op = SDL_GPU_LOADOP_CLEAR; dt.clear_depth = 1.0f; }
+		while (i < cmds.size() && cmds[i].isClear)
+		{
+			const DrawCmd& c = cmds[i++];
+			if (c.clearFlags & 1)
+			{
+				ct.load_op = SDL_GPU_LOADOP_CLEAR;
+				ct.clear_color = { ((c.clearColor >> 16) & 0xFF) / 255.0f, ((c.clearColor >> 8) & 0xFF) / 255.0f, (c.clearColor & 0xFF) / 255.0f, 1.0f };
+			}
+			if (c.clearFlags & 2) { dt.load_op = SDL_GPU_LOADOP_CLEAR; dt.clear_depth = c.clearZ; }
+		}
+		firstPass = false;
+		SDL_GPURenderPass* rp = SDL_BeginGPURenderPass(cb, &ct, 1, &dt);
+		SDL_GPUViewport vp = { 0, 0, (float)w, (float)h, 0, 1 };
+		SDL_SetGPUViewport(rp, &vp);
+		if (GpuVB) { SDL_GPUBufferBinding vb = { GpuVB, 0 }; SDL_BindGPUVertexBuffers(rp, 0, &vb, 1); }
+		while (i < cmds.size() && !cmds[i].isClear)
+		{
+			const DrawCmd& c = cmds[i++];
+			SDL_GPUGraphicsPipeline* p = GpuPipeline(c.pipe);
+			if (!p) continue;
+			SDL_BindGPUGraphicsPipeline(rp, p);
+			SDL_GPUTextureSamplerBinding tsb[2];
+			for (int s = 0; s < 2; s++)
+			{
+				SDL_GPUTexture* t = (c.tex[s] && Surfaces.count(c.tex[s]) && Surfaces[c.tex[s]].tex) ? Surfaces[c.tex[s]].tex : GpuWhite;
+				tsb[s] = { t, GpuSampler(c.samp[s]) };
+			}
+			SDL_BindGPUFragmentSamplers(rp, 0, tsb, 2);
+			SDL_PushGPUFragmentUniformData(cb, 0, &c.u, sizeof c.u);
+			SDL_DrawGPUPrimitives(rp, c.count, 1, c.first, 0);
+		}
+		SDL_EndGPURenderPass(rp);
+	}
+}
+
+// Textures the game draws into (render-to-texture), rendered before the frame that samples them.
+static void GpuRunTargetPasses(SDL_GPUCommandBuffer* cb)
+{
+	static std::map<std::pair<uint32_t, uint32_t>, SDL_GPUTexture*> depths;
+	for (const TargetPass& pass : TargetPasses)
+	{
+		auto it = Surfaces.find(pass.target);
+		if (it == Surfaces.end()) continue;
+		DSurface& s = it->second;
+		if (!s.tex || s.texW != s.w || s.texH != s.h)
+		{
+			if (s.tex) SDL_ReleaseGPUTexture(Gpu, s.tex);
+			SDL_GPUTextureCreateInfo ti = {};
+			ti.type = SDL_GPU_TEXTURETYPE_2D; ti.width = s.w; ti.height = s.h; ti.layer_count_or_depth = 1; ti.num_levels = 1;
+			ti.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM; ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+			s.tex = SDL_CreateGPUTexture(Gpu, &ti);
+			s.texW = s.w; s.texH = s.h;
+		}
+		SDL_GPUTexture*& depth = depths[{ s.w, s.h }];
+		if (!depth)
+		{
+			SDL_GPUTextureCreateInfo ti = {};
+			ti.type = SDL_GPU_TEXTURETYPE_2D; ti.width = s.w; ti.height = s.h; ti.layer_count_or_depth = 1; ti.num_levels = 1;
+			ti.format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT; ti.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
+			depth = SDL_CreateGPUTexture(Gpu, &ti);
+		}
+		if (s.tex && depth) GpuRunCommands(cb, s.tex, depth, s.w, s.h, pass.cmds);
+	}
+}
+
 static void GpuPresentFrame()
 {
 	HostPumpEvents();
-	if (!GpuInit()) { FrameVerts.clear(); FrameCmds.clear(); return; }
+	if (!GpuInit()) { FrameVerts.clear(); FrameCmds.clear(); TargetPasses.clear(); return; }
 	DSurface* target = Surfaces.count(RenderTarget) ? &Surfaces[RenderTarget] : nullptr;
 	uint32_t w = target ? target->w : 640, h = target ? target->h : 480;
 	GpuEnsureTargets(w, h);
@@ -685,9 +788,12 @@ static void GpuPresentFrame()
 	SDL_GPUCommandBuffer* cb = SDL_AcquireGPUCommandBuffer(Gpu);
 	std::vector<SDL_GPUTransferBuffer*> temps;
 	SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cb);
-	for (auto& cmd : FrameCmds)
-		for (int s = 0; s < 2; s++)
-			if (cmd.tex[s] && Surfaces.count(cmd.tex[s])) GpuUploadTexture(cp, temps, cmd.tex[s]);
+	auto upload = [&](const std::vector<DrawCmd>& cmds) {
+		for (auto& cmd : cmds)
+			for (int s = 0; s < 2; s++)
+				if (cmd.tex[s] && Surfaces.count(cmd.tex[s])) GpuUploadTexture(cp, temps, cmd.tex[s]); };
+	for (const TargetPass& pass : TargetPasses) upload(pass.cmds);
+	upload(FrameCmds);
 	uint32_t vbytes = (uint32_t)(FrameVerts.size() * sizeof(HostVertex));
 	if (vbytes)
 	{
@@ -709,49 +815,8 @@ static void GpuPresentFrame()
 	}
 	SDL_EndGPUCopyPass(cp);
 
-	size_t i = 0;
-	bool firstPass = true;
-	while (i < FrameCmds.size() || firstPass)
-	{
-		SDL_GPUColorTargetInfo ct = {};
-		ct.texture = GpuColor; ct.load_op = SDL_GPU_LOADOP_LOAD; ct.store_op = SDL_GPU_STOREOP_STORE;
-		SDL_GPUDepthStencilTargetInfo dt = {};
-		dt.texture = GpuDepth; dt.load_op = SDL_GPU_LOADOP_LOAD; dt.store_op = SDL_GPU_STOREOP_STORE;
-		dt.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE; dt.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
-		if (firstPass) { dt.load_op = SDL_GPU_LOADOP_CLEAR; dt.clear_depth = 1.0f; }
-		while (i < FrameCmds.size() && FrameCmds[i].isClear)
-		{
-			const DrawCmd& c = FrameCmds[i++];
-			if (c.clearFlags & 1)
-			{
-				ct.load_op = SDL_GPU_LOADOP_CLEAR;
-				ct.clear_color = { ((c.clearColor >> 16) & 0xFF) / 255.0f, ((c.clearColor >> 8) & 0xFF) / 255.0f, (c.clearColor & 0xFF) / 255.0f, 1.0f };
-			}
-			if (c.clearFlags & 2) { dt.load_op = SDL_GPU_LOADOP_CLEAR; dt.clear_depth = c.clearZ; }
-		}
-		firstPass = false;
-		SDL_GPURenderPass* rp = SDL_BeginGPURenderPass(cb, &ct, 1, &dt);
-		SDL_GPUViewport vp = { 0, 0, (float)w, (float)h, 0, 1 };
-		SDL_SetGPUViewport(rp, &vp);
-		if (GpuVB) { SDL_GPUBufferBinding vb = { GpuVB, 0 }; SDL_BindGPUVertexBuffers(rp, 0, &vb, 1); }
-		while (i < FrameCmds.size() && !FrameCmds[i].isClear)
-		{
-			const DrawCmd& c = FrameCmds[i++];
-			SDL_GPUGraphicsPipeline* p = GpuPipeline(c.pipe);
-			if (!p) continue;
-			SDL_BindGPUGraphicsPipeline(rp, p);
-			SDL_GPUTextureSamplerBinding tsb[2];
-			for (int s = 0; s < 2; s++)
-			{
-				SDL_GPUTexture* t = (c.tex[s] && Surfaces.count(c.tex[s]) && Surfaces[c.tex[s]].tex) ? Surfaces[c.tex[s]].tex : GpuWhite;
-				tsb[s] = { t, GpuSampler(c.samp[s]) };
-			}
-			SDL_BindGPUFragmentSamplers(rp, 0, tsb, 2);
-			SDL_PushGPUFragmentUniformData(cb, 0, &c.u, sizeof c.u);
-			SDL_DrawGPUPrimitives(rp, c.count, 1, c.first, 0);
-		}
-		SDL_EndGPURenderPass(rp);
-	}
+	GpuRunTargetPasses(cb);
+	GpuRunCommands(cb, GpuColor, GpuDepth, w, h, FrameCmds);
 
 	if (GpuWindowClaimed)
 	{
@@ -798,6 +863,7 @@ static void GpuPresentFrame()
 	for (auto* tb : temps) SDL_ReleaseGPUTransferBuffer(Gpu, tb);
 	FrameVerts.clear();
 	FrameCmds.clear();
+	TargetPasses.clear();
 	GuiFrameCount++;
 	HostScriptedInput();
 	if (getenv("RECOMP_FPS") && GuiFrameCount % 300 == 0)
@@ -931,21 +997,7 @@ static void InitD3D7()
 	if (done) return;
 	done = true;
 	ResetDeviceState();
-	auto vtable = [](ComKind kind, int slots, const char* iface, std::map<int, std::pair<int, std::function<uint32_t(CPU*, uint32_t)>>> methods) {
-		uint32_t vt = Heap.Alloc(4 * slots);
-		for (int i = 0; i < slots; i++)
-		{
-			auto it = methods.find(i);
-			std::string name = std::string(iface) + "::" + std::to_string(i);
-			if (it != methods.end())
-				W32(vt + 4 * i, HostFunction(strdup(name.c_str()), 4 + it->second.first, false, it->second.second));
-			else
-				W32(vt + 4 * i, HostFunction(strdup(name.c_str()), 0, true, [name](CPU* c, uint32_t) -> uint32_t {
-					fatal("COM method %s not implemented (called from %08x)", name.c_str(), R32(c->r[4].e));
-					return 0; }));
-		}
-		ComVTables[kind] = vt;
-	};
+	auto vtable = [](ComKind kind, int slots, const char* iface, ComMethods methods) { ComVTables[kind] = MakeComVTable(slots, iface, std::move(methods)); };
 	auto self = [](CPU* c) { return Arg(c, 0); };
 	auto addRef = std::make_pair(0, std::function<uint32_t(CPU*, uint32_t)>([](CPU*, uint32_t) { return 1u; }));
 	auto release = std::make_pair(0, std::function<uint32_t(CPU*, uint32_t)>([](CPU*, uint32_t) { return 0u; }));

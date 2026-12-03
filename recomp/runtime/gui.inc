@@ -29,6 +29,8 @@ static bool traceCursor = getenv("RECOMP_TRACE_CURSOR") != nullptr;
 static void HostPresent(const GuiBitmap& bm);
 static void HostPumpEvents();
 static uint8_t GuiKeyDown[256];
+// Relative mouse movement and wheel since DirectInput last read them (dinput.inc).
+static int32_t RawMouseDX, RawMouseDY, RawMouseWheel;
 
 static std::u16string ClassKey(uint32_t p)
 {
@@ -251,7 +253,12 @@ static void RegisterGuiShims()
 	AddShim("USER32.dll", "GetCapture", 0, false, [](CPU*, uint32_t) { return GuiCapture; });
 	AddShim("USER32.dll", "ReleaseCapture", 0, false, [](CPU*, uint32_t) { if (traceCursor) fprintf(stderr, "cursor: f%u ReleaseCapture\n", GuiFrameCount); GuiCapture = 0; return 1u; });
 	AddShim("USER32.dll", "ClipCursor", 4, false, [](CPU* c, uint32_t) { if (traceCursor) fprintf(stderr, "cursor: f%u ClipCursor(%x)\n", GuiFrameCount, Arg(c, 0)); return 1u; });
-	AddShim("USER32.dll", "ShowCursor", 4, false, [](CPU* c, uint32_t) { if (traceCursor) fprintf(stderr, "cursor: f%u ShowCursor(%d) ret=%08x\n", GuiFrameCount, Arg(c, 0), R32(c->r[4].e)); return 0u; });
+	// Windows keeps a display count (shown while >= 0); WinDrv loops on it until the cursor is hidden.
+	AddShim("USER32.dll", "ShowCursor", 4, false, [](CPU* c, uint32_t) {
+		static int32_t count = 0;
+		count += Arg(c, 0) ? 1 : -1;
+		if (traceCursor) fprintf(stderr, "cursor: f%u ShowCursor(%d) -> %d ret=%08x\n", GuiFrameCount, Arg(c, 0), count, R32(c->r[4].e));
+		return (uint32_t)count; });
 	AddShim("USER32.dll", "SetCursor", 4, false, zero);
 	AddShim("USER32.dll", "GetCursorPos", 4, false, [](CPU* c, uint32_t) { if (traceCursor) fprintf(stderr, "cursor: f%u GetCursorPos -> %d,%d\n", GuiFrameCount, GuiCursorX, GuiCursorY); W32(Arg(c, 0), (uint32_t)GuiCursorX); W32(Arg(c, 0) + 4, (uint32_t)GuiCursorY); return 1u; });
 	AddShim("USER32.dll", "SetCursorPos", 8, false, [](CPU* c, uint32_t) { if (traceCursor) fprintf(stderr, "cursor: f%u SetCursorPos(%d,%d) ret=%08x\n", GuiFrameCount, Arg(c, 0), Arg(c, 1), R32(c->r[4].e)); GuiCursorX = (int32_t)Arg(c, 0); GuiCursorY = (int32_t)Arg(c, 1); return 1u; });
@@ -418,4 +425,75 @@ static void PresentBitmap(const GuiBitmap& bm, int32_t sx, int32_t sy, int32_t w
 	for (int32_t y = 0; y < H; y++) { fwrite(&rgb[(size_t)y * W * 3], 1, (size_t)W * 3, f); fwrite(pad.data(), 1, pad.size(), f); }
 	fclose(f);
 	fprintf(stderr, "recomp: wrote %s\n", path);
+}
+
+// The rest of what UE2's Window, WinDrv and launcher-facing code import from USER32, GDI32, IMM32,
+// the registry, VERSION and COMDLG32: windowing details with no effect on a single full-screen view.
+static void RegisterGuiExtraShims()
+{
+	auto zero = [](CPU*, uint32_t) { return 0u; };
+	auto one = [](CPU*, uint32_t) { return 1u; };
+	auto handle = [](CPU*, uint32_t) { return GuiNextHandle += 4; };
+	const char* U = "USER32.dll";
+	AddShim(U, "RegisterClassA", 4, false, [](CPU* c, uint32_t) -> uint32_t {
+		uint32_t wc = Arg(c, 0); GuiClass cls; cls.style = R32(wc); cls.wndproc = R32(wc + 4); cls.clsExtra = R32(wc + 8); cls.wndExtra = R32(wc + 12);
+		std::u16string key = R32(wc + 36) < 0x10000 ? ClassKey(R32(wc + 36)) : Widen(GuestA(R32(wc + 36)));
+		for (auto& ch : key) if (ch >= 'A' && ch <= 'Z') ch += 32;
+		GuiClasses[key] = cls; return 0xC000u + (uint32_t)GuiClasses.size(); });
+	AddShim(U, "RegisterClassW", 4, false, [](CPU* c, uint32_t) -> uint32_t {
+		uint32_t wc = Arg(c, 0); GuiClass cls; cls.style = R32(wc); cls.wndproc = R32(wc + 4); cls.clsExtra = R32(wc + 8); cls.wndExtra = R32(wc + 12);
+		GuiClasses[ClassKey(R32(wc + 36))] = cls; return 0xC000u + (uint32_t)GuiClasses.size(); });
+	AddShim(U, "UnregisterClassA", 8, false, one);
+	AddShim(U, "SetKeyboardState", 4, false, one);
+	AddShim(U, "GetKeyNameTextW", 12, false, [](CPU* c, uint32_t) {
+		uint32_t scan = (Arg(c, 0) >> 16) & 0xFF;
+		char name[16]; snprintf(name, sizeof name, "Key%u", scan);
+		return PutW(Arg(c, 1), Widen(name), Arg(c, 2)); });
+	AddShim(U, "AttachThreadInput", 12, false, one);
+	AddShim(U, "BringWindowToTop", 4, false, one);
+	AddShim(U, "GetTopWindow", 4, false, zero);
+	AddShim(U, "GetWindowThreadProcessId", 8, false, [](CPU* c, uint32_t) { if (Arg(c, 1)) W32(Arg(c, 1), 1); return 1u; });
+	AddShim(U, "WindowFromPoint", 8, false, zero);
+	AddShim(U, "MessageBeep", 4, false, one);
+	AddShim(U, "GetSystemMetrics", 4, false, [](CPU* c, uint32_t) -> uint32_t {
+		switch (Arg(c, 0)) { case 0: return 1024; case 1: return 768; case 16: return 1024; case 17: return 768; default: return 0; } });
+	AddShim(U, "ChangeDisplaySettingsA", 8, false, zero);
+	AddShim(U, "ChangeDisplaySettingsW", 8, false, zero);
+	AddShim(U, "GetCursor", 0, false, one);
+	AddShim(U, "CreatePopupMenu", 0, false, handle);
+	AddShim(U, "DestroyMenu", 4, false, one);
+	AddShim(U, "InsertMenuItemA", 16, false, one);
+	AddShim(U, "GetSysColorBrush", 4, false, handle);
+	AddShim(U, "MessageBoxA", 16, false, [](CPU* c, uint32_t) {
+		fprintf(stderr, "recomp: MessageBox \"%s\": %s\n", Arg(c, 2) ? GuestA(Arg(c, 2)).c_str() : "", Arg(c, 1) ? GuestA(Arg(c, 1)).c_str() : "");
+		return 1u; });
+	AddShim(U, "BeginDeferWindowPos", 4, false, handle);
+	AddShim(U, "EndDeferWindowPos", 4, false, one);
+	const char* I = "IMM32.dll";
+	AddShim(I, "ImmGetContext", 4, false, zero);
+	AddShim(I, "ImmReleaseContext", 8, false, one);
+	AddShim(I, "ImmCreateContext", 0, false, zero);
+	AddShim(I, "ImmDestroyContext", 4, false, one);
+	AddShim(I, "ImmDisableIME", 4, false, one);
+	AddShim(I, "ImmAssociateContext", 8, false, zero);
+	AddShim(I, "ImmGetCompositionStringW", 16, false, zero);
+	const char* G = "GDI32.dll";
+	AddShim(G, "CreateCompatibleBitmap", 12, false, handle);
+	AddShim(G, "CreateFontIndirectA", 4, false, handle);
+	AddShim(G, "GetDIBits", 28, false, zero);
+	AddShim(G, "GetPixel", 12, false, zero);
+	AddShim(G, "SetPixel", 16, false, zero);
+	AddShim(G, "Rectangle", 20, false, one);
+	AddShim(G, "SetDeviceGammaRamp", 8, false, one);
+	AddShim(G, "SetStretchBltMode", 8, false, one);
+	const char* A = "ADVAPI32.dll";
+	AddShim(A, "RegOpenKeyExA", 20, false, [](CPU*, uint32_t) { return 2u; });
+	AddShim(A, "RegOpenKeyA", 12, false, [](CPU*, uint32_t) { return 2u; });
+	AddShim(A, "RegQueryValueExA", 24, false, [](CPU*, uint32_t) { return 2u; });
+	AddShim(A, "RegCreateKeyExA", 36, false, [](CPU* c, uint32_t) { W32(Arg(c, 7), 0x80000100u); return 0u; });
+	AddShim(A, "RegCreateKeyA", 12, false, [](CPU* c, uint32_t) { W32(Arg(c, 2), 0x80000100u); return 0u; });
+	AddShim(A, "RegSetValueExA", 24, false, zero);
+	AddShim("VERSION.dll", "GetFileVersionInfoA", 16, false, zero);
+	AddShim("COMDLG32.dll", "GetSaveFileNameA", 4, false, zero);
+	AddShim("DDRAW.dll", "DirectDrawCreate", 12, false, [](CPU*, uint32_t) { return 0x80004005u; });
 }

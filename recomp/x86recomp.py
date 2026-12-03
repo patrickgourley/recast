@@ -161,6 +161,18 @@ STRING_OPS = ("rep movsd", "rep movsb", "rep movsw", "rep stosd", "rep stosb", "
 SETCC = {"set" + k[1:]: v for k, v in JCC.items()}
 
 
+class LockFree:
+    """A LOCK-prefixed instruction, recompiled as its plain form: guest threads run one at a time
+    under the runtime's lock, so every instruction is already atomic."""
+
+    def __init__(self, ins):
+        self._ins = ins
+        self.mnemonic = ins.mnemonic[len("lock "):]
+
+    def __getattr__(self, name):
+        return getattr(self._ins, name)
+
+
 class Recompiler:
     def __init__(self, image, prefix):
         self.img = image
@@ -180,6 +192,8 @@ class Recompiler:
         off = va - self.img.base
         code = bytes(self.img.mem[off:off + 16])
         ins = next(self.md.disasm(code, va, 1), None)
+        if ins is not None and ins.mnemonic.startswith("lock "):
+            ins = LockFree(ins)
         self.cache[va] = ins
         return ins
 
@@ -422,8 +436,10 @@ class Recompiler:
         if 0xD8 <= raw[k] <= 0xDF:
             return self.x87(ins, raw[k], raw[k + 1])
 
-        if m in ("nop", "wait", "fwait", "cld", "pause"):
+        if m in ("nop", "wait", "fwait", "pause"):
             return ""
+        if m in ("cld", "std"):
+            return "c->df=%d;" % (m == "std")
         if m == "mov":
             if ops[0].type == X.X86_OP_MEM and ops[1].type != X.X86_OP_MEM:
                 return self.write(ins, ops[0], self.read(ins, ops[1]))
@@ -747,7 +763,7 @@ class Recompiler:
         if m == "call":
             return frozenset(), ALL_FLAGS
         if m in ("ret", "retf", "int3", "hlt", "ud2", "jmp", "jecxz", "loop", "nop", "pushal", "popal", "mov", "movzx", "movsx", "lea", "push", "pop",
-                 "xchg", "bswap", "cdq", "cwde", "cbw", "cwd", "leave", "not", "cpuid", "rdtsc", "wait", "fwait", "cld", "pause") or m in STRING_OPS:
+                 "xchg", "bswap", "cdq", "cwde", "cbw", "cwd", "leave", "not", "cpuid", "rdtsc", "wait", "fwait", "cld", "std", "pause") or m in STRING_OPS:
             return frozenset(), frozenset()
         return ALL_FLAGS, frozenset()
 
@@ -807,6 +823,8 @@ class Recompiler:
         return False
 
     def emit_function(self, entry, body):
+        if entry in getattr(self, "stubs", {}):
+            return "extern \"C\" void %s_%08X(CPU* c){c->r[0].e=0x%Xu;c->r[4].e+=4;}" % (self.prefix, entry, self.stubs[entry])
         order = sorted(body)
         if not order:
             return "extern \"C\" void %s_%08X(CPU* c){x86_trap(c,0x%Xu);}" % (self.prefix, entry, entry)
@@ -930,12 +948,16 @@ def main():
     ap.add_argument("--files", type=int, default=24)
     ap.add_argument("--copied-code", action="append", default=[], metavar="VA:LEN[+VA:LEN...]",
                     help="code the DLL copies out of itself and runs (parts in copy order; entered at any part's start)")
+    ap.add_argument("--stub", action="append", default=[], metavar="VA=EAX",
+                    help="replace the cdecl function at VA (after rebasing) with one returning EAX, e.g. a CPU probe "
+                         "that relies on catching an illegal-instruction exception")
     args = ap.parse_args()
 
     name = os.path.splitext(os.path.basename(args.dll))[0]
     prefix = args.prefix or name
     img = Image(args.dll, args.base)
     rc = Recompiler(img, prefix)
+    rc.stubs = {int(va, 0): int(v, 0) for va, v in (spec.split("=") for spec in args.stub)}
     rc.run()
     print(f"{name}: {len(rc.functions)} functions, {sum(len(b) for b in rc.functions.values())} instructions, {len(rc.jump_tables)} jump tables")
 

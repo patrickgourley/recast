@@ -68,6 +68,72 @@ static void RegisterAudioShims()
 	AddAl(AL, "alGetSourcei", 0, true, [](CPU* c, uint32_t) { ALint v = 0; alGetSourcei(Arg(c, 0), (ALenum)Arg(c, 1), &v); W32(Arg(c, 2), (uint32_t)v); return (uint32_t)v; });
 	AddAl(AL, "alGetBufferi", 0, true, [](CPU* c, uint32_t) { ALint v = 0; alGetBufferi(Arg(c, 0), (ALenum)Arg(c, 1), &v); W32(Arg(c, 2), (uint32_t)v); return 0u; });
 
+	// The rest of OpenAL 1.0, which UE2's ALAudio looks up by name (it refuses to start if any is
+	// missing). Strings are copied into guest memory once per query.
+	auto guestString = [](const char* s) -> uint32_t {
+		static std::map<std::string, uint32_t> copies;
+		if (!s) return 0;
+		auto it = copies.find(s);
+		if (it != copies.end()) return it->second;
+		uint32_t n = (uint32_t)strlen(s) + 1, p = Heap.Alloc(n);
+		memcpy(M + p, s, n); copies[s] = p; return p; };
+	AddAl(AL, "alEnable", 0, true, [](CPU* c, uint32_t) { alEnable((ALenum)Arg(c, 0)); return 0u; });
+	AddAl(AL, "alDisable", 0, true, [](CPU* c, uint32_t) { alDisable((ALenum)Arg(c, 0)); return 0u; });
+	AddAl(AL, "alIsEnabled", 0, true, [](CPU* c, uint32_t) { return (uint32_t)alIsEnabled((ALenum)Arg(c, 0)); });
+	AddAl(AL, "alGetBoolean", 0, true, [](CPU* c, uint32_t) { return (uint32_t)alGetBoolean((ALenum)Arg(c, 0)); });
+	AddAl(AL, "alGetInteger", 0, true, [](CPU* c, uint32_t) { return (uint32_t)alGetInteger((ALenum)Arg(c, 0)); });
+	AddAl(AL, "alGetFloat", 0, true, [](CPU* c, uint32_t) { FPUSH(c, alGetFloat((ALenum)Arg(c, 0))); return c->r[0].e; });
+	AddAl(AL, "alGetDouble", 0, true, [](CPU* c, uint32_t) { FPUSH(c, alGetDouble((ALenum)Arg(c, 0))); return c->r[0].e; });
+	AddAl(AL, "alGetBooleanv", 0, true, [](CPU* c, uint32_t) { ALboolean v = 0; alGetBooleanv((ALenum)Arg(c, 0), &v); M[Arg(c, 1)] = v; return 0u; });
+	AddAl(AL, "alGetIntegerv", 0, true, [](CPU* c, uint32_t) { ALint v = 0; alGetIntegerv((ALenum)Arg(c, 0), &v); W32(Arg(c, 1), (uint32_t)v); return 0u; });
+	AddAl(AL, "alGetFloatv", 0, true, [](CPU* c, uint32_t) { ALfloat v = 0; alGetFloatv((ALenum)Arg(c, 0), &v); memcpy(M + Arg(c, 1), &v, 4); return 0u; });
+	AddAl(AL, "alGetDoublev", 0, true, [](CPU* c, uint32_t) { ALdouble v = 0; alGetDoublev((ALenum)Arg(c, 0), &v); memcpy(M + Arg(c, 1), &v, 8); return 0u; });
+	AddAl(AL, "alGetString", 0, true, [guestString](CPU* c, uint32_t) { return guestString(alGetString((ALenum)Arg(c, 0))); });
+	AddAl(AL, "alIsExtensionPresent", 0, true, [](CPU* c, uint32_t) { return (uint32_t)alIsExtensionPresent(GuestA(Arg(c, 0)).c_str()); });
+	AddAl(AL, "alGetProcAddress", 0, true, [](CPU* c, uint32_t) { return 0u; });
+	AddAl(AL, "alGetEnumValue", 0, true, [](CPU* c, uint32_t) { return (uint32_t)alGetEnumValue(GuestA(Arg(c, 0)).c_str()); });
+	AddAl(AL, "alDopplerVelocity", 0, true, [](CPU* c, uint32_t) { alSpeedOfSound(ArgF32(c, 0) * 343.3f); return 0u; });
+	AddAl(AL, "alIsBuffer", 0, true, [](CPU* c, uint32_t) { return (uint32_t)alIsBuffer(Arg(c, 0)); });
+	AddAl(AL, "alIsSource", 0, true, [](CPU* c, uint32_t) { return (uint32_t)alIsSource(Arg(c, 0)); });
+	AddAl(AL, "alListeneri", 0, true, [](CPU* c, uint32_t) { alListeneri((ALenum)Arg(c, 0), (ALint)Arg(c, 1)); return 0u; });
+	AddAl(AL, "alListenerf", 0, true, [](CPU* c, uint32_t) { alListenerf((ALenum)Arg(c, 0), ArgF32(c, 1)); return 0u; });
+	AddAl(AL, "alListener3f", 0, true, [](CPU* c, uint32_t) { alListener3f((ALenum)Arg(c, 0), ArgF32(c, 1), ArgF32(c, 2), ArgF32(c, 3)); return 0u; });
+	AddAl(AL, "alGetListeneri", 0, true, [](CPU* c, uint32_t) { ALint v = 0; alGetListeneri((ALenum)Arg(c, 0), &v); W32(Arg(c, 1), (uint32_t)v); return 0u; });
+	AddAl(AL, "alGetListenerf", 0, true, [](CPU* c, uint32_t) { ALfloat v = 0; alGetListenerf((ALenum)Arg(c, 0), &v); memcpy(M + Arg(c, 1), &v, 4); return 0u; });
+	AddAl(AL, "alGetListener3f", 0, true, [](CPU* c, uint32_t) {
+		ALfloat v[3] = {}; alGetListener3f((ALenum)Arg(c, 0), &v[0], &v[1], &v[2]);
+		for (int i = 0; i < 3; i++) memcpy(M + Arg(c, 1 + i), &v[i], 4); return 0u; });
+	// How many floats an alGet*fv parameter fills: vectors are 3, the listener's orientation 6.
+	static auto AlFloatCount = [](ALenum p) -> size_t {
+		return p == AL_ORIENTATION ? 6 : p == AL_POSITION || p == AL_VELOCITY || p == AL_DIRECTION ? 3 : 1; };
+	AddAl(AL, "alGetListenerfv", 0, true, [](CPU* c, uint32_t) { ALfloat v[6] = {}; alGetListenerfv((ALenum)Arg(c, 0), v); memcpy(M + Arg(c, 1), v, AlFloatCount((ALenum)Arg(c, 0)) * 4); return 0u; });
+	AddAl(AL, "alSource3f", 0, true, [](CPU* c, uint32_t) { alSource3f(Arg(c, 0), (ALenum)Arg(c, 1), ArgF32(c, 2), ArgF32(c, 3), ArgF32(c, 4)); return 0u; });
+	AddAl(AL, "alGetSourcef", 0, true, [](CPU* c, uint32_t) { ALfloat v = 0; alGetSourcef(Arg(c, 0), (ALenum)Arg(c, 1), &v); memcpy(M + Arg(c, 2), &v, 4); return 0u; });
+	AddAl(AL, "alGetSourcefv", 0, true, [](CPU* c, uint32_t) { ALfloat v[6] = {}; alGetSourcefv(Arg(c, 0), (ALenum)Arg(c, 1), v); memcpy(M + Arg(c, 2), v, AlFloatCount((ALenum)Arg(c, 1)) * 4); return 0u; });
+	AddAl(AL, "alGetBufferf", 0, true, [](CPU* c, uint32_t) { ALfloat v = 0; alGetBufferf(Arg(c, 0), (ALenum)Arg(c, 1), &v); memcpy(M + Arg(c, 2), &v, 4); return 0u; });
+	auto sourcesv = [](void (*fn)(ALsizei, const ALuint*)) {
+		return [fn](CPU* c, uint32_t) { ALsizei n = (ALsizei)Arg(c, 0); std::vector<ALuint> ids(n); for (ALsizei i = 0; i < n; i++) ids[i] = R32(Arg(c, 1) + 4 * i); fn(n, ids.data()); return 0u; }; };
+	AddAl(AL, "alSourcePlayv", 0, true, sourcesv(alSourcePlayv));
+	AddAl(AL, "alSourceStopv", 0, true, sourcesv(alSourceStopv));
+	AddAl(AL, "alSourcePausev", 0, true, sourcesv(alSourcePausev));
+	AddAl(AL, "alSourceRewindv", 0, true, sourcesv(alSourceRewindv));
+	AddAl(AL, "alcGetError", 0, true, [](CPU* c, uint32_t) { return (uint32_t)alcGetError((ALCdevice*)AlPointer(Arg(c, 0))); });
+	AddAl(AL, "alcGetString", 0, true, [guestString](CPU* c, uint32_t) { return guestString(alcGetString((ALCdevice*)AlPointer(Arg(c, 0)), (ALCenum)Arg(c, 1))); });
+	AddAl(AL, "alcGetIntegerv", 0, true, [](CPU* c, uint32_t) {
+		ALCsizei n = (ALCsizei)Arg(c, 2); std::vector<ALCint> v(std::max<ALCsizei>(n, 1));
+		alcGetIntegerv((ALCdevice*)AlPointer(Arg(c, 0)), (ALCenum)Arg(c, 1), n, v.data());
+		for (ALCsizei i = 0; i < n; i++) W32(Arg(c, 3) + 4 * i, (uint32_t)v[i]); return 0u; });
+	AddAl(AL, "alcProcessContext", 0, true, [](CPU* c, uint32_t) { alcProcessContext((ALCcontext*)AlPointer(Arg(c, 0))); return 0u; });
+	AddAl(AL, "alcSuspendContext", 0, true, [](CPU* c, uint32_t) { alcSuspendContext((ALCcontext*)AlPointer(Arg(c, 0))); return 0u; });
+	AddAl(AL, "alcGetCurrentContext", 0, true, [](CPU*, uint32_t) -> uint32_t {
+		ALCcontext* cur = alcGetCurrentContext();
+		for (auto& [h, p] : AlHandles) if (p == cur) return h;
+		return 0; });
+	AddAl(AL, "alcGetContextsDevice", 0, true, [](CPU* c, uint32_t) -> uint32_t {
+		ALCdevice* d = alcGetContextsDevice((ALCcontext*)AlPointer(Arg(c, 0)));
+		for (auto& [h, p] : AlHandles) if (p == d) return h;
+		return 0; });
+
 	const char* VF = "vorbisfile.dll";
 	AddShim(VF, "ov_open", 0, true, [](CPU* c, uint32_t) -> uint32_t {
 		auto it = Files.find(Arg(c, 0)); if (it == Files.end()) return (uint32_t)-1;

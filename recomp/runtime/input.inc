@@ -34,6 +34,7 @@ static void MoveMouse(float dx, float dy)
 	if (!ix && !iy) return;
 	fx -= ix; fy -= iy;
 	GuiCursorX += ix; GuiCursorY += iy;
+	RawMouseDX += ix; RawMouseDY += iy;
 	PostInput(0x0200, 0, (uint32_t)((GuiCursorY & 0xFFFF) << 16 | (GuiCursorX & 0xFFFF)));
 }
 

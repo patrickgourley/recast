@@ -19,6 +19,7 @@ wide() { printf 'L"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g
   [ -z "$NEW_GAME_MAP" ] || printf '#define GAME_NEW_MAP %s\n' "$(wide "$NEW_GAME_MAP")"
   [ -z "$CONTINUE_SAVE" ] || printf '#define GAME_CONTINUE_SAVE %s\n' "$(wide "$DOCS_DIR\\$CONTINUE_SAVE")"
   [ -z "$LAZY_LOAD" ] || printf '#define GAME_LAZY_LOAD 1\n'
+  [ "$ENGINE" != ue2 ] || printf '#define GAME_UE2 1\n'
   if [ -n "$GESTURE" ]; then
     printf '#define GAME_GESTURE_CLASS %s\n' "$(wide "${GESTURE%% *}")"
     printf '#define GAME_GESTURE_STATE %s\n' "$(wide "${GESTURE#* }")"

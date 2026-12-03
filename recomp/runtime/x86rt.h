@@ -126,35 +126,55 @@ static inline void setflags(CPU* c, uint32_t f) { c->cf = f & 1; c->pf = (f >> 2
 // String instructions (direction flag assumed clear, as MSVC code keeps it)
 
 // x86 copies element by element going forward, so a destination just past the source repeats a pattern.
+// String instructions step by the operand size, backwards when the direction flag is set (std):
+// code that copies overlapping memory downwards relies on it.
+static inline uint32_t DStep(CPU* c, uint32_t size) { return c->df ? (uint32_t)-(int32_t)size : size; }
+static inline uint32_t RdN(uint32_t a, uint32_t size) { return size == 4 ? R32(a) : size == 2 ? R16(a) : R8(a); }
+static inline void WrN(uint32_t a, uint32_t v, uint32_t size) { if (size == 4) W32(a, v); else if (size == 2) W16(a, v); else W8(a, v); }
 static inline void RepMovs(CPU* c, uint32_t size)
 {
 	uint32_t n = c->r[1].e, dst = c->r[7].e, src = c->r[6].e, bytes = n * size;
+	if (c->df)
+	{
+		for (uint32_t i = 0; i < n; i++) { WrN(dst, RdN(src, size), size); dst -= size; src -= size; }
+		c->r[7].e = dst; c->r[6].e = src; c->r[1].e = 0;
+		return;
+	}
 	if (dst - src >= bytes) memmove(M + dst, M + src, bytes);
 	else for (uint32_t i = 0; i < bytes; i += size) memmove(M + dst + i, M + src + i, size);
 	c->r[7].e += bytes; c->r[6].e += bytes; c->r[1].e = 0;
 }
+static inline void RepStos(CPU* c, uint32_t size)
+{
+	uint32_t n = c->r[1].e, v = c->r[0].e;
+	if (!c->df && size == 1) { memset(M + c->r[7].e, (int)(v & 0xFF), n); c->r[7].e += n; }
+	else for (uint32_t i = 0; i < n; i++) { WrN(c->r[7].e, v, size); c->r[7].e += DStep(c, size); }
+	c->r[1].e = 0;
+}
+static inline void Movs(CPU* c, uint32_t size) { WrN(c->r[7].e, RdN(c->r[6].e, size), size); c->r[7].e += DStep(c, size); c->r[6].e += DStep(c, size); }
+static inline void Stos(CPU* c, uint32_t size) { WrN(c->r[7].e, c->r[0].e, size); c->r[7].e += DStep(c, size); }
 static inline void STR_REP_MOVSD(CPU* c) { RepMovs(c, 4); }
 static inline void STR_REP_MOVSW(CPU* c) { RepMovs(c, 2); }
-static inline void STR_REP_MOVSB(CPU* c) { uint32_t n = c->r[1].e; for (uint32_t i = 0; i < n; i++) M[c->r[7].e + i] = M[c->r[6].e + i]; c->r[7].e += n; c->r[6].e += n; c->r[1].e = 0; }
-static inline void STR_MOVSD(CPU* c) { W32(c->r[7].e, R32(c->r[6].e)); c->r[7].e += 4; c->r[6].e += 4; }
-static inline void STR_MOVSW(CPU* c) { W16(c->r[7].e, R16(c->r[6].e)); c->r[7].e += 2; c->r[6].e += 2; }
-static inline void STR_MOVSB(CPU* c) { W8(c->r[7].e, R8(c->r[6].e)); c->r[7].e += 1; c->r[6].e += 1; }
-static inline void STR_REP_STOSD(CPU* c) { uint32_t n = c->r[1].e; for (uint32_t i = 0; i < n; i++) W32(c->r[7].e + i * 4, c->r[0].e); c->r[7].e += n * 4; c->r[1].e = 0; }
-static inline void STR_REP_STOSW(CPU* c) { uint32_t n = c->r[1].e; for (uint32_t i = 0; i < n; i++) W16(c->r[7].e + i * 2, c->r[0].x); c->r[7].e += n * 2; c->r[1].e = 0; }
-static inline void STR_REP_STOSB(CPU* c) { uint32_t n = c->r[1].e; memset(M + c->r[7].e, c->r[0].b.l, n); c->r[7].e += n; c->r[1].e = 0; }
-static inline void STR_STOSD(CPU* c) { W32(c->r[7].e, c->r[0].e); c->r[7].e += 4; }
-static inline void STR_STOSW(CPU* c) { W16(c->r[7].e, c->r[0].x); c->r[7].e += 2; }
-static inline void STR_STOSB(CPU* c) { W8(c->r[7].e, c->r[0].b.l); c->r[7].e += 1; }
-static inline void STR_LODSB(CPU* c) { c->r[0].b.l = R8(c->r[6].e); c->r[6].e += 1; }
-static inline void STR_LODSW(CPU* c) { c->r[0].x = R16(c->r[6].e); c->r[6].e += 2; }
-static inline void STR_LODSD(CPU* c) { c->r[0].e = R32(c->r[6].e); c->r[6].e += 4; }
-static inline void STR_SCASB(CPU* c) { SUB8(c, c->r[0].b.l, R8(c->r[7].e)); c->r[7].e += 1; }
-static inline void STR_CMPSB(CPU* c) { SUB8(c, R8(c->r[6].e), R8(c->r[7].e)); c->r[6].e += 1; c->r[7].e += 1; }
-static inline void STR_REPNE_SCASB(CPU* c) { while (c->r[1].e) { c->r[1].e--; uint32_t v = R8(c->r[7].e); c->r[7].e++; SUB8(c, c->r[0].b.l, v); if (c->zf) break; } }
-static inline void STR_REPNE_SCASW(CPU* c) { while (c->r[1].e) { c->r[1].e--; uint32_t v = R16(c->r[7].e); c->r[7].e += 2; SUB16(c, c->r[0].x, v); if (c->zf) break; } }
-static inline void STR_REPE_CMPSB(CPU* c) { while (c->r[1].e) { c->r[1].e--; uint32_t a = R8(c->r[6].e), b = R8(c->r[7].e); c->r[6].e++; c->r[7].e++; SUB8(c, a, b); if (!c->zf) break; } }
-static inline void STR_REPE_CMPSW(CPU* c) { while (c->r[1].e) { c->r[1].e--; uint32_t a = R16(c->r[6].e), b = R16(c->r[7].e); c->r[6].e += 2; c->r[7].e += 2; SUB16(c, a, b); if (!c->zf) break; } }
-static inline void STR_REPE_CMPSD(CPU* c) { while (c->r[1].e) { c->r[1].e--; uint32_t a = R32(c->r[6].e), b = R32(c->r[7].e); c->r[6].e += 4; c->r[7].e += 4; SUB32(c, a, b); if (!c->zf) break; } }
+static inline void STR_REP_MOVSB(CPU* c) { RepMovs(c, 1); }
+static inline void STR_MOVSD(CPU* c) { Movs(c, 4); }
+static inline void STR_MOVSW(CPU* c) { Movs(c, 2); }
+static inline void STR_MOVSB(CPU* c) { Movs(c, 1); }
+static inline void STR_REP_STOSD(CPU* c) { RepStos(c, 4); }
+static inline void STR_REP_STOSW(CPU* c) { RepStos(c, 2); }
+static inline void STR_REP_STOSB(CPU* c) { RepStos(c, 1); }
+static inline void STR_STOSD(CPU* c) { Stos(c, 4); }
+static inline void STR_STOSW(CPU* c) { Stos(c, 2); }
+static inline void STR_STOSB(CPU* c) { Stos(c, 1); }
+static inline void STR_LODSB(CPU* c) { c->r[0].b.l = R8(c->r[6].e); c->r[6].e += DStep(c, 1); }
+static inline void STR_LODSW(CPU* c) { c->r[0].x = R16(c->r[6].e); c->r[6].e += DStep(c, 2); }
+static inline void STR_LODSD(CPU* c) { c->r[0].e = R32(c->r[6].e); c->r[6].e += DStep(c, 4); }
+static inline void STR_SCASB(CPU* c) { SUB8(c, c->r[0].b.l, R8(c->r[7].e)); c->r[7].e += DStep(c, 1); }
+static inline void STR_CMPSB(CPU* c) { SUB8(c, R8(c->r[6].e), R8(c->r[7].e)); c->r[6].e += DStep(c, 1); c->r[7].e += DStep(c, 1); }
+static inline void STR_REPNE_SCASB(CPU* c) { while (c->r[1].e) { c->r[1].e--; uint32_t v = R8(c->r[7].e); c->r[7].e += DStep(c, 1); SUB8(c, c->r[0].b.l, v); if (c->zf) break; } }
+static inline void STR_REPNE_SCASW(CPU* c) { while (c->r[1].e) { c->r[1].e--; uint32_t v = R16(c->r[7].e); c->r[7].e += DStep(c, 2); SUB16(c, c->r[0].x, v); if (c->zf) break; } }
+static inline void STR_REPE_CMPSB(CPU* c) { while (c->r[1].e) { c->r[1].e--; uint32_t a = R8(c->r[6].e), b = R8(c->r[7].e); c->r[6].e += DStep(c, 1); c->r[7].e += DStep(c, 1); SUB8(c, a, b); if (!c->zf) break; } }
+static inline void STR_REPE_CMPSW(CPU* c) { while (c->r[1].e) { c->r[1].e--; uint32_t a = R16(c->r[6].e), b = R16(c->r[7].e); c->r[6].e += DStep(c, 2); c->r[7].e += DStep(c, 2); SUB16(c, a, b); if (!c->zf) break; } }
+static inline void STR_REPE_CMPSD(CPU* c) { while (c->r[1].e) { c->r[1].e--; uint32_t a = R32(c->r[6].e), b = R32(c->r[7].e); c->r[6].e += DStep(c, 4); c->r[7].e += DStep(c, 4); SUB32(c, a, b); if (!c->zf) break; } }
 
 // ---------------------------------------------------------------------------------------------
 // x87 (values held as doubles)

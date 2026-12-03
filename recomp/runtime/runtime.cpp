@@ -5,7 +5,28 @@
 // recompiled modules or to the host implementations of Win32 / MSVCRT functions below.
 
 #include "x86rt.h"
-#include "game_config.h"  // generated per game by recomp/build.sh
+#include "game.h"
+
+// The game being played (chosen at startup when several are built in) and its settings.
+static const GameInfo* Game;
+#define GAME_TITLE (Game->title)
+#define GAME_EXE (Game->exe)
+#define GAME_CONFIG_DIR (Game->configDir)
+#define GAME_INI (Game->ini)
+#define GAME_KEY_FORWARD (Game->keys.forward)
+#define GAME_KEY_BACK (Game->keys.back)
+#define GAME_KEY_LEFT (Game->keys.left)
+#define GAME_KEY_RIGHT (Game->keys.right)
+#define GAME_KEY_JUMP (Game->keys.jump)
+#define GAME_KEY_CAST (Game->keys.cast)
+#define GAME_KEY_POTION (Game->keys.potion)
+#define GAME_KEY_MAP (Game->keys.map)
+#define GAME_KEY_MENU (Game->keys.menu)
+#define GAME_KEY_SKIP (Game->keys.skip)
+#define GAME_MENU_W (Game->menuW)
+#define GAME_MENU_H (Game->menuH)
+#define GAME_MENU_SCALE (Game->menuScale)
+#define GAME_SKIP_IN_PLAY (Game->skipInPlay)
 
 #include <cmath>
 #include <cstdio>
@@ -153,21 +174,36 @@ static std::set<uint32_t> TracedCalls = [] {
 static void TraceCall(CPU* c, uint32_t target, GuestFn fn)
 {
 	uint32_t sp = c->r[4].e;
-	fprintf(stderr, "call %08x(%08x, %08x, %08x, %08x) ecx=%08x", target, R32(sp + 4), R32(sp + 8), R32(sp + 12), R32(sp + 16), c->r[1].e);
+	fprintf(stderr, "call %08x(", target);
+	for (uint32_t i = 1; i <= 9; i++) fprintf(stderr, "%08x%s", R32(sp + 4 * i), i < 9 ? ", " : "");
+	fprintf(stderr, ") ecx=%08x esp=%08x", c->r[1].e, sp);
 	// RECOMP_TRACE_CALL_DUMP=arg0 dumps 16 bytes at the first argument after the call; =ecx+<hex> or
-	// =arg0+<hex> dumps 48 bytes of that object.
+	// =arg0+<hex> dumps 48 bytes of that object; =ebp+<hex> dumps 16 bytes of the caller's frame.
 	static const char* dump = getenv("RECOMP_TRACE_CALL_DUMP");
 	uint32_t at = R32(sp + 4), n = 16;
 	if (dump && !strncmp(dump, "ecx+", 4)) { at = c->r[1].e + (uint32_t)strtoul(dump + 4, nullptr, 16); n = 48; }
 	if (dump && !strncmp(dump, "arg0+", 5)) { at = R32(sp + 4) + (uint32_t)strtoul(dump + 5, nullptr, 16); n = 48; }
+	if (dump && !strncmp(dump, "ebp+", 4)) { at = c->r[5].e + (uint32_t)strtoul(dump + 4, nullptr, 16); n = 16; }
 	fn(c);
 	fprintf(stderr, " -> %08x", c->r[0].e);
 	if (dump) { fprintf(stderr, " ["); for (uint32_t i = 0; i < n; i++) fprintf(stderr, "%02x%s", M[(uint32_t)(at + i)], i % 4 == 3 ? " " : ""); fprintf(stderr, "]"); }
 	fprintf(stderr, "\n");
 }
 
+// Debugging aid: RECOMP_WATCH=<hex address> reports, at the next dispatched call, every change to
+// the 32-bit value there, with the call being made.
+static uint32_t WatchAddr = [] { const char* w = getenv("RECOMP_WATCH"); return w ? (uint32_t)strtoul(w, nullptr, 16) : 0u; }();
+static void CheckWatch(CPU* c, uint32_t target)
+{
+	static uint32_t last = 0;
+	uint32_t v = R32(WatchAddr);
+	if (v != last) fprintf(stderr, "watch: [%08x] %08x -> %08x before call %08x (return %08x)\n", WatchAddr, last, v, target, R32(c->r[4].e));
+	last = v;
+}
+
 extern "C" void dispatch(CPU* c, uint32_t target)
 {
+	if (WatchAddr) CheckWatch(c, target);
 	if (!TracedCalls.empty() && TracedCalls.count(target))
 	{
 		auto it = Functions.find(target);
@@ -203,12 +239,16 @@ static uint64_t GuestNanos()
 		return getenv("RECOMP_HEADLESS") && s ? atof(s) : 0.0; }();
 	if (step > 0)
 	{
+		// Each query moves time on a microsecond within the frame. Startup, before the first frame,
+		// isn't capped to one step: engines time loops against the clock there (UE2 measures the
+		// CPU's speed over a fixed interval).
 		static uint32_t frame = ~0u;
-		static uint64_t within = 0;
+		static uint64_t frameStart = 0, now = 0;
 		uint64_t stepNs = (uint64_t)(step * 1e9);
-		if (GuiFrameCount != frame) { frame = GuiFrameCount; within = 0; }
-		within = std::min<uint64_t>(within + 1000, stepNs - 1);
-		return (uint64_t)GuiFrameCount * stepNs + within;
+		if (GuiFrameCount != frame) { frame = GuiFrameCount; frameStart = std::max(frameStart + stepNs, now + 1); now = frameStart; }
+		now += 1000;
+		if (GuiFrameCount != 0) now = std::min(now, frameStart + stepNs - 1);
+		return now;
 	}
 	static const double scale = [] { uint64_t f; asm volatile("mrs %0, cntfrq_el0" : "=r"(f)); return 1e9 / (double)f; }();
 	uint64_t ticks;
@@ -392,9 +432,17 @@ template <int... I> static GuestFn TrampolineAt(std::integer_sequence<int, I...>
 static GuestFn Trampoline(int i) { return TrampolineAt(std::make_integer_sequence<int, 4096>{}, i); }
 static int ShimSlotCount = 0;
 
-static uint32_t BindImport(const std::string& dll, const std::string& name)
+// Later Visual C++ runtimes export the same C functions as MSVCRT.
+static std::string ImportDll(const std::string& dll)
 {
-	std::string key = Lower(dll) + "!" + name;
+	std::string d = Lower(dll);
+	return d == "msvcr70.dll" || d == "msvcr71.dll" ? "msvcrt.dll" : d;
+}
+
+static uint32_t BindImport(const std::string& rawDll, const std::string& name)
+{
+	std::string dll = ImportDll(rawDll);
+	std::string key = dll + "!" + name;
 	auto it = ShimAddr.find(key);
 	if (it != ShimAddr.end()) return it->second;
 	uint32_t addr = ShimBase + 16 * (uint32_t)ShimAddr.size();
@@ -861,11 +909,18 @@ static uint32_t StartGuestThread(uint32_t entry, uint32_t param, uint32_t* id = 
 
 #include "gui.inc"
 #include "host_sdl.inc"
+#include "picker.inc"
 #include "input.inc"
 #include "audio.inc"
 #include "winmm.inc"
+#include "com.inc"
 #include "d3d7.inc"
+#include "d3d8.inc"
+#include "dinput.inc"
 #include "touch.inc"
+
+#include "crt.inc"
+#include "absent.inc"
 
 static void RegisterShims()
 {
@@ -927,8 +982,8 @@ static void RegisterShims()
 	AddShim("KERNEL32.dll", "GetComputerNameA", 8, false, [](CPU* c, uint32_t) { PutA(Arg(c, 0), "IPAD", 16); W32(Arg(c, 1), 4); return 1u; });
 	AddShim("ADVAPI32.dll", "GetUserNameW", 8, false, [](CPU* c, uint32_t) { PutW(Arg(c, 0), u"Player", 16); W32(Arg(c, 1), 7); return 1u; });
 	AddShim("ADVAPI32.dll", "GetUserNameA", 8, false, [](CPU* c, uint32_t) { PutA(Arg(c, 0), "Player", 16); W32(Arg(c, 1), 7); return 1u; });
-	AddShim("KERNEL32.dll", "GetModuleFileNameW", 12, false, [](CPU* c, uint32_t) { return PutW(Arg(c, 1), Widen(GuestPathFromHost(SystemDir + "/Game.exe")), Arg(c, 2)); });
-	AddShim("KERNEL32.dll", "GetModuleFileNameA", 12, false, [](CPU* c, uint32_t) { return PutA(Arg(c, 1), GuestPathFromHost(SystemDir + "/Game.exe"), Arg(c, 2)); });
+	AddShim("KERNEL32.dll", "GetModuleFileNameW", 12, false, [](CPU* c, uint32_t) { return PutW(Arg(c, 1), Widen(GuestPathFromHost(SystemDir + "/" + GAME_EXE)), Arg(c, 2)); });
+	AddShim("KERNEL32.dll", "GetModuleFileNameA", 12, false, [](CPU* c, uint32_t) { return PutA(Arg(c, 1), GuestPathFromHost(SystemDir + "/" + GAME_EXE), Arg(c, 2)); });
 	AddShim("KERNEL32.dll", "GetModuleHandleW", 4, false, [](CPU* c, uint32_t) -> uint32_t {
 		if (!Arg(c, 0)) return 0x00400000;
 		std::string name = Narrow(GuestW(Arg(c, 0)));
@@ -944,14 +999,20 @@ static void RegisterShims()
 			{ "ddraw.dll", { "DirectDrawCreateEx", "DirectDrawEnumerateExA" } },
 		};
 		auto vm = virtualModules.find(lower);
-		if (vm != virtualModules.end())
+		// UE2's ALAudio loads OpenAL itself (DefOpenAL32.dll is the copy it ships) and looks every
+		// function up with GetProcAddress.
+		std::string shimDll = lower == "defopenal32.dll" ? "openal32.dll" : lower;
+		std::vector<const char*> shimExports;
+		if (shimDll == "openal32.dll")
+			for (const Shim& sh : Shims) if (Lower(sh.dll) == shimDll) shimExports.push_back(sh.name);
+		if (vm != virtualModules.end() || !shimExports.empty())
 		{
 			// A host-implemented module: its exports are shims.
 			static uint32_t nextBase = 0xEF000000;
 			auto* m = new Module();
 			m->name = lower;
 			m->base = nextBase; nextBase += 0x10000;
-			for (const char* e : vm->second) m->exports[e] = BindImport(lower, e);
+			for (const char* e : vm != virtualModules.end() ? vm->second : shimExports) m->exports[e] = BindImport(shimDll, e);
 			Modules.push_back(m);
 			return m->base;
 		}
@@ -971,6 +1032,7 @@ static void RegisterShims()
 			return 0u;
 		}
 		for (auto* m : Modules) if (m->base == h) { auto it = m->exports.find(name); return it == m->exports.end() ? 0 : it->second; }
+		fprintf(stderr, "recomp: GetProcAddress(%08x, %s): no such module\n", h, name.c_str());
 		return 0; });
 	// Game state the launcher reports each frame for touch and Pencil input (launcher/refbridge.h).
 	AddShim("KERNEL32.dll", "RecompBridge", 4, false, [](CPU* c, uint32_t) {
@@ -1220,8 +1282,15 @@ static void RegisterShims()
 	RegisterGuiShims();
 	RegisterAudioShims();
 	RegisterD3D7Shims();
+	RegisterD3D8Shims();
+	RegisterCrtShims();
+	RegisterKernelExtraShims();
+	RegisterStaticCrtShims();
+	RegisterAbsentLibraryShims();
+	RegisterGuiExtraShims();
 	RegisterSyncShims();
 	RegisterWinmmShims();
+	RegisterDInputShims();
 	AddShim("shfolder.dll", "SHGetFolderPathW", 20, false, [](CPU* c, uint32_t) { PutW(Arg(c, 4), u"C:\\users\\Player\\My Documents", 260); return 0u; });
 	AddShim("shfolder.dll", "SHGetFolderPathA", 20, false, [](CPU* c, uint32_t) { PutA(Arg(c, 4), "C:\\users\\Player\\My Documents", 260); return 0u; });
 }
@@ -1232,19 +1301,49 @@ static void RegisterDataImports()
 	uint32_t adjust = Heap.Alloc(4);
 	W32(adjust, 0);
 	ShimAddr["msvcrt.dll!_adjust_fdiv"] = adjust;
+	RegisterCrtData();
 }
 
 // ---------------------------------------------------------------------------------------------
 
 #include "config.inc"
 
-struct RecompModule { const char* file; const GuestFunction* functions; const unsigned* count; uint32_t base; const CopiedCode* copies; const unsigned* copyCount; };
-extern "C" const RecompModule RecompModules[];
-extern "C" const unsigned RecompModuleCount;
+
+// Apps keep each game in Games/<id>/: its data in Game/, the launcher executable and the
+// touch-control art (iOS: in the bundle; the Mac apps: RECOMP_GAMES_DIR). Running from the checkout,
+// RECOMP_GAME and RECOMP_EXE say where things are instead.
+static void SetGamePaths()
+{
+	std::string base;
+#if TARGET_OS_IOS
+	base = std::string(SDL_GetBasePath()) + "Games/";
+#else
+	if (const char* dir = getenv("RECOMP_GAMES_DIR")) base = std::string(dir) + "/";
+#endif
+	if (base.empty()) return;
+	std::string dir = base + Game->id + "/";
+	setenv("RECOMP_GAME", (dir + "Game").c_str(), 1);
+	setenv("RECOMP_EXE", (dir + GAME_EXE).c_str(), 1);
+	setenv("RECOMP_CONTROLS", (dir + "controls.rgba").c_str(), 1);
+}
 
 static int GuestMain(int argc, char** argv)
 {
 	setvbuf(stdout, nullptr, _IOLBF, 0);
+	Game = ChooseGame();
+	TouchSetKeys();
+	SetGamePaths();
+	if (Game->run)
+	{
+		const char* root = getenv("RECOMP_GAME");
+		const char* docs = getenv("RECOMP_DOCS");
+		if (!root) fatal("set RECOMP_GAME to the game folder");
+		std::string user = std::string(docs ? docs : root);
+		if (user.back() != '/') user += '/';
+		user += GAME_CONFIG_DIR;
+		mkdir(user.c_str(), 0755);
+		return Game->run(root, user.c_str(), argc, argv);
+	}
 	M = (uint8_t*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
 	if (M == MAP_FAILED) fatal("cannot reserve guest memory");
 
@@ -1272,22 +1371,23 @@ static int GuestMain(int argc, char** argv)
 	RegisterDataImports();
 	Functions[ReturnToHost] = [](CPU*) {};
 
-	for (unsigned i = 0; i < RecompModuleCount; i++)
+	for (unsigned i = 0; i < Game->moduleCount; i++)
 	{
-		std::string key = Lower(RecompModules[i].file);
-		RecompiledTables[key] = RecompModules[i].functions;
-		RecompiledCounts[key] = *RecompModules[i].count;
-		RecompiledBases[key] = RecompModules[i].base;
-		for (unsigned k = 0; k < *RecompModules[i].copyCount; k++) CopiedCodes.push_back(&RecompModules[i].copies[k]);
+		const RecompModule& m = Game->modules[i];
+		std::string key = Lower(m.file);
+		RecompiledTables[key] = m.functions;
+		RecompiledCounts[key] = *m.count;
+		RecompiledBases[key] = m.base;
+		for (unsigned k = 0; k < *m.copyCount; k++) CopiedCodes.push_back(&m.copies[k]);
 	}
 
-	std::string cmd = "Z:\\" GAME_EXE;
+	std::string cmd = std::string("Z:\\") + GAME_EXE;
 	for (int i = 1; i < argc; i++) { cmd += " "; cmd += argv[i]; }
 	CommandLineW = Heap.Alloc((uint32_t)cmd.size() * 2 + 2); PutW(CommandLineW, Widen(cmd));
 	CommandLineA = Heap.Alloc((uint32_t)cmd.size() + 1); PutA(CommandLineA, cmd);
 
 	const char* exe = getenv("RECOMP_EXE");
-	Module* game = LoadModule(exe ? exe : SystemDir + "/" GAME_EXE, 0);
+	Module* game = LoadModule(exe ? exe : SystemDir + "/" + GAME_EXE, 0);
 	if (!game) fatal("cannot load the launcher executable");
 	fprintf(stderr, "recomp: starting launcher at %08x\n", game->entry);
 	CallGuest(game->entry, {});

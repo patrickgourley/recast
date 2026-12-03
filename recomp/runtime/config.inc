@@ -30,21 +30,17 @@ static std::string FirstExisting(std::initializer_list<std::string> paths)
 
 static void PrepareConfig()
 {
-	struct Setting { const char* key; const char* value; };
-	static const Setting firstRun[] = { GAME_INI_FIRST_RUN { nullptr, nullptr } };
-	static const Setting always[] = { GAME_INI_ALWAYS { nullptr, nullptr } };
-
-	std::string dir = DocsDir + GAME_CONFIG_DIR "/";
+	std::string dir = DocsDir + GAME_CONFIG_DIR + "/";
 	for (const char* sub : { "", "Save", "Save/cache" }) mkdir((dir + sub).c_str(), 0755);
 	std::string ini = dir + GAME_INI;
 	bool seed = access(ini.c_str(), F_OK) != 0;
-	std::string text = ReadText(seed ? FirstExisting({ SystemDir + "/" GAME_INI, SystemDir + "/Default.ini" }) : ini);
+	std::string text = ReadText(seed ? FirstExisting({ SystemDir + "/" + GAME_INI, SystemDir + "/Default.ini" }) : ini);
 	if (seed)
 	{
 		std::string user = FirstExisting({ SystemDir + "/User.ini", SystemDir + "/DefUser.ini" });
 		if (!user.empty()) std::ofstream(dir + "User.ini", std::ios::binary) << ReadText(user);
-		for (const Setting* s = firstRun; s->key; s++) SetIniValue(text, s->key, s->value);
+		for (const IniSetting* s = Game->iniFirstRun; s->key; s++) SetIniValue(text, s->key, s->value);
 	}
-	for (const Setting* s = always; s->key; s++) SetIniValue(text, s->key, s->value);
+	for (const IniSetting* s = Game->iniAlways; s->key; s++) SetIniValue(text, s->key, s->value);
 	std::ofstream(ini, std::ios::binary) << text;
 }

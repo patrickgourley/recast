@@ -31,7 +31,7 @@ static void HostInitWindow(int w, int h)
 	while (ww < 1024) { ww *= 2; wh *= 2; }
 	SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
 	if (!getenv("RECOMP_WINDOWED")) flags |= SDL_WINDOW_FULLSCREEN;
-	HostWindow = SDL_CreateWindow(GAME_TITLE, ww, wh, flags);
+	HostWindow = SDL_CreateWindow(Game ? GAME_TITLE : "Recast", ww, wh, flags);
 #if TARGET_OS_IOS
 	if (HostWindow) IosInstallPencil(SDL_GetPointerProperty(SDL_GetWindowProperties(HostWindow), SDL_PROP_WINDOW_UIKIT_WINDOW_POINTER, nullptr));
 #endif
@@ -190,6 +190,8 @@ static void HostPumpEvents()
 			if (!HostMouseGrabbed) break;
 			GuiCursorX += (int32_t)e.motion.xrel;
 			GuiCursorY += (int32_t)e.motion.yrel;
+			RawMouseDX += (int32_t)e.motion.xrel;
+			RawMouseDY += (int32_t)e.motion.yrel;
 			PostInput(0x0200 /*WM_MOUSEMOVE*/, 0, (uint32_t)((GuiCursorY & 0xFFFF) << 16 | (GuiCursorX & 0xFFFF)));
 			break;
 		case SDL_EVENT_MOUSE_BUTTON_DOWN:
@@ -209,6 +211,7 @@ static void HostPumpEvents()
 		}
 		case SDL_EVENT_MOUSE_WHEEL:
 			PostInput(0x020A /*WM_MOUSEWHEEL*/, (uint32_t)((int16_t)(e.wheel.y * 120)) << 16, 0);
+			RawMouseWheel += (int32_t)(e.wheel.y * 120);
 			break;
 		default:
 			break;
@@ -259,7 +262,9 @@ static void HostScriptedInput()
 		}
 		if (key == "MouseX" || key == "MouseY")
 		{
-			(key == "MouseX" ? GuiCursorX : GuiCursorY) += atoi(ev.substr(b + 1).c_str());
+			int delta = atoi(ev.substr(b + 1).c_str());
+			(key == "MouseX" ? GuiCursorX : GuiCursorY) += delta;
+			(key == "MouseX" ? RawMouseDX : RawMouseDY) += delta;
 			PostInput(0x0200, 0, (uint32_t)((GuiCursorY & 0xFFFF) << 16 | (GuiCursorX & 0xFFFF)));
 			continue;
 		}
