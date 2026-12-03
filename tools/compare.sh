@@ -9,7 +9,7 @@ TRACES="$ROOT/build/traces"; mkdir -p "$TRACES"
 if [ ! -f "$TRACES/ref_$NAME.txt" ] || [ "$3" = "--ref" ]; then
   REFLAUNCH_MAXFRAMES="$FRAMES" REFLAUNCH_FIXEDSTEP=0.0333333 \
   REFLAUNCH_INPUT="$UE1PAD_INPUT" REFLAUNCH_TRACE="Z:$(echo "$TRACES/ref_$NAME.txt" | tr '/' '\\')" \
-    "$ROOT/tools/reflaunch/run.sh" "$MAP.unr" > "$ROOT/build/ref_$NAME.log" 2>&1 &
+    "$ROOT/launcher/run_wine.sh" hp2 "$MAP.unr" > "$ROOT/build/ref_$NAME.log" 2>&1 &
   REFPID=$!
 fi
 SECS=$(( FRAMES / 45 + 15 ))

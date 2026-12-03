@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Compare an actor-state trace from the original engine (tools/reflaunch, REFLAUNCH_TRACE) with one
+"""Compare an actor-state trace from the original engine (launcher/, REFLAUNCH_TRACE) with one
 from the port (UE1PAD_STATE_TRACE).
 
-Both traces are delta-encoded per frame (see tools/reflaunch/reftrace.h). The two runs are aligned
+Both traces are delta-encoded per frame (see launcher/reftrace.h). The two runs are aligned
 per map visit (the Nth visit of a map in one trace pairs with the Nth in the other) and by the
 level's TimeSeconds, then compared actor by actor using tolerances per property.
 
