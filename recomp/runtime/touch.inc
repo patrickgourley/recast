@@ -1,10 +1,11 @@
 // Touch controls and Apple Pencil for iPhone and iPad, drawn over the game in its own art.
 // Included after d3d7.inc.
 //
-// In play: a floating stick on the left moves Harry, dragging anywhere else turns the camera, tapping
+// In play: a stick at the bottom left moves Harry, dragging anywhere else turns the camera, tapping
 // something casts a spell at it, and buttons cast straight ahead, jump, drink a potion, show the map
 // and open the menu, pressing the game's own keys (GAME_KEY_*; a game without the action has no
-// button). During a cutscene only a skip button shows. In menus a tap clicks where it lands. The
+// button). During a cutscene only a skip button shows; a game whose skip key is also its "use" key in
+// play (HP3) shows it with a hand icon in play. In menus a tap clicks where it lands. The
 // Pencil works like a finger (but never as the stick); holding a squeeze aims the way Harry faces and
 // letting go casts, and a double-tap casts at once.
 //
@@ -31,7 +32,7 @@ static bool TouchUiEnabled()
 static bool TouchUiVisible = true;
 static void TouchUiHide() { TouchUiVisible = false; }
 
-enum { IconCast, IconPotion, IconMap, IconMenu, IconJump, IconSkip, IconRing, IconKnob };
+enum { IconCast, IconPotion, IconMap, IconMenu, IconJump, IconSkip, IconRing, IconKnob, IconUse };
 
 struct TouchButton
 {
@@ -121,7 +122,9 @@ struct SqueezeEvent { int kind; bool hasPos; float x, y; };
 static std::vector<SqueezeEvent> SqueezeEvents;
 
 static bool InMenu() { return Bridge.live && Bridge.menu; }
-static bool InCutscene() { return Bridge.live && Bridge.cutscene && !Bridge.menu; }
+// A full-screen movie (HP3's logos, which can't be skipped) hides the controls.
+static bool MoviePlaying() { return D8MovieFrame && GuiFrameCount + 1 - D8MovieFrame < 10; }
+static bool InCutscene() { return (Bridge.live && Bridge.cutscene && !Bridge.menu) || MoviePlaying(); }
 
 static void UpdateLayout()
 {
@@ -154,17 +157,25 @@ static void UpdateLayout()
 	float tx = margin > 2 * 0.6f * r ? margin * 0.5f : 1.2f * r;
 	place(ButtonMap, right - tx, top0 + top + 0.4f * r, top);
 	place(ButtonMenu, left + tx, top0 + top + 0.4f * r, top);
-	place(ButtonSkip, right - 1.7f * r, top0 + 1.2f * r, r);
+	if (GAME_SKIP_IN_PLAY && !InCutscene() && !GAME_KEY_POTION) place(ButtonSkip, Buttons[ButtonPotion].x, Buttons[ButtonPotion].y, r);
+	else place(ButtonSkip, right - 1.7f * r, top0 + 1.2f * r, r);
 	L.stickR = 1.6f * r;
 	L.stickX = left + 2.3f * r; L.stickY = bottom - 2.3f * r;
 }
 
 static bool ButtonShown(int i)
 {
-	if (InMenu() || !Buttons[i].vk) return false;
+	if (InMenu() || MoviePlaying() || !Buttons[i].vk) return false;
 	if (InGesture()) return i == ButtonMenu;
 	if (InCutscene()) return i == ButtonSkip;
 	return i != ButtonSkip || GAME_SKIP_IN_PLAY;
+}
+
+static int OverlayRows = 2;  // rows of icons in the control atlas; a third holds the use icon
+static int ButtonIcon(int i)
+{
+	if (i == ButtonSkip && GAME_SKIP_IN_PLAY && !InCutscene() && OverlayRows > 2) return IconUse;
+	return Buttons[i].icon;
 }
 
 static int ButtonAt(float x, float y)
@@ -365,10 +376,12 @@ static void FingerDown(SDL_FingerID id, float x, float y)
 		return;
 	}
 	if (InCutscene()) return;
-	if (id != PenFinger && x < Layout.w * 0.4f && !Stick.active)
+	if (id != PenFinger && !Stick.active && hypotf(x - Layout.stickX, y - Layout.stickY) < Layout.stickR * 1.6f)
 	{
 		Stick.active = true; Stick.finger = id;
-		Stick.ox = Stick.x = x; Stick.oy = Stick.y = y;
+		Stick.ox = Layout.stickX; Stick.oy = Layout.stickY;
+		Stick.x = x; Stick.y = y;
+		UpdateStickKeys();
 		return;
 	}
 	TouchLook& look = LookFor(id);
@@ -385,9 +398,6 @@ static void FingerMove(SDL_FingerID id, float x, float y)
 	if (Pointer.touching && Pointer.finger == id) { PointAt(x, y); return; }
 	if (Stick.active && Stick.finger == id)
 	{
-		// The base follows a thumb that strays past the rim, so reversing direction is immediate.
-		float dx = x - Stick.ox, dy = y - Stick.oy, d = sqrtf(dx * dx + dy * dy), maxd = Layout.stickR;
-		if (d > maxd) { Stick.ox = x - dx / d * maxd; Stick.oy = y - dy / d * maxd; }
 		Stick.x = x; Stick.y = y;
 		UpdateStickKeys();
 		return;
@@ -434,7 +444,8 @@ static void PenMove(float x, float y, bool touching)
 static void LogPenEvent(const SDL_Event& e)
 {
 	static int logged = 0;
-	if (logged >= 60) return;
+	bool press = e.type == SDL_EVENT_PEN_DOWN || e.type == SDL_EVENT_PEN_UP;
+	if (logged >= 60 && !(press && logged < 400)) return;
 	logged++;
 	if (e.type == SDL_EVENT_PEN_MOTION)
 		fprintf(stderr, "pen: motion %.0f,%.0f state %x menu %d\n", e.pmotion.x, e.pmotion.y, e.pmotion.pen_state, InMenu());
@@ -460,6 +471,8 @@ static void TouchEvent(const SDL_Event& e)
 	case SDL_EVENT_PEN_DOWN:
 		Pen.x = e.ptouch.x; Pen.y = e.ptouch.y; Pen.havePos = true;
 		FingerDown(PenFinger, e.ptouch.x, e.ptouch.y);
+		fprintf(stderr, "pen: down in %.0fx%.0f: menu %d cutscene %d button %d look %d\n", Layout.w, Layout.h, InMenu(), InCutscene(),
+			ButtonAt(e.ptouch.x, e.ptouch.y), PenLook.active);
 		break;
 	case SDL_EVENT_PEN_UP:
 		FingerUp(PenFinger);
@@ -536,6 +549,7 @@ static bool OverlayInit(SDL_GPUCommandBuffer* cb)
 	if (!f) { fprintf(stderr, "recomp: no touch control art (%s)\n", path.c_str()); return false; }
 	uint32_t size[2] = {};
 	fread(size, 4, 2, f);
+	OverlayRows = std::max<int>(1, (int)size[1] / 128);
 	std::vector<uint8_t> pixels((size_t)size[0] * size[1] * 4);
 	fread(pixels.data(), 1, pixels.size(), f);
 	fclose(f);
@@ -601,15 +615,15 @@ static void TouchOverlayDraw(SDL_GPUCommandBuffer* cb, SDL_GPURenderPass* rp, ui
 		float x0 = (x - r) / Layout.w * 2 - 1, x1 = (x + r) / Layout.w * 2 - 1;
 		float y0 = 1 - (y - r) / Layout.h * 2, y1 = 1 - (y + r) / Layout.h * 2;
 		q.rect[0] = x0; q.rect[1] = y0; q.rect[2] = x1; q.rect[3] = y1;
-		float u = (icon % 4) * 0.25f, v = (icon / 4) * 0.5f;
-		q.uv[0] = u; q.uv[1] = v; q.uv[2] = u + 0.25f; q.uv[3] = v + 0.5f;
+		float u = (icon % 4) * 0.25f, v = (float)(icon / 4) / OverlayRows;
+		q.uv[0] = u; q.uv[1] = v; q.uv[2] = u + 0.25f; q.uv[3] = v + 1.0f / OverlayRows;
 		q.color[0] = q.color[1] = q.color[2] = 1; q.color[3] = alpha;
 	};
 	for (int i = 0; i < 6; i++)
-		if (ButtonShown(i)) add(Buttons[i].icon, Buttons[i].x, Buttons[i].y, Buttons[i].r * (Buttons[i].down ? 0.92f : 1.0f), Buttons[i].down ? 1.0f : 0.8f);
+		if (ButtonShown(i)) add(ButtonIcon(i), Buttons[i].x, Buttons[i].y, Buttons[i].r * (Buttons[i].down ? 0.92f : 1.0f), Buttons[i].down ? 1.0f : 0.8f);
 	if (!InCutscene())
 	{
-		float bx = Stick.active ? Stick.ox : Layout.stickX, by = Stick.active ? Stick.oy : Layout.stickY;
+		float bx = Layout.stickX, by = Layout.stickY;
 		float kx = Stick.active ? Stick.x : bx, ky = Stick.active ? Stick.y : by;
 		float dx = kx - bx, dy = ky - by, d = sqrtf(dx * dx + dy * dy);
 		if (d > Layout.stickR) { kx = bx + dx / d * Layout.stickR; ky = by + dy / d * Layout.stickR; }

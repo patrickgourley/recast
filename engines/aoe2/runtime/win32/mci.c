@@ -7,7 +7,11 @@
 /* MCI "cdaudio" emulation. The original disc carried the in-game soundtrack
    as Red Book audio tracks, which a .iso image cannot hold, so tracks are read
    from files instead: <music dir>/trackNN.{mp3,m4a,flac,wav,aif,aiff}, where
-   the music dir is $AOE_MUSIC_DIR or game/music. Track 1 is the data track. */
+   the music dir is $AOE_MUSIC_DIR or music/ in the game folder (games/aoe2/
+   extract.sh puts the soundtrack there). Track 1 is the data track.
+   The drive always opens, as a PC's does with a disc in it: the game checks
+   for the disc that way before single-player games. Without music files it
+   holds just the data track, like the Collector's Edition DVD. */
 
 #define MCI_OPEN 0x803
 #define MCI_CLOSE 0x804
@@ -29,7 +33,6 @@
 #define MCI_MODE_PLAY 526u
 #define MCI_MODE_PAUSE 529u
 #define MCIERR_DEVICE_NOT_READY 276u
-#define MCIERR_CANNOT_LOAD_DRIVER 263u
 #define CD_DEVICE_ID 1u
 #define MAX_TRACKS 99
 #define MIX_RATE 44100
@@ -50,7 +53,7 @@ static void scan_tracks(void) {
     if (scanned) return;
     scanned = true;
     char def[1024];
-    snprintf(def, sizeof def, "%s/music", user_root);
+    snprintf(def, sizeof def, "%s/music", game_root);
     const char *dir = getenv("AOE_MUSIC_DIR") ? getenv("AOE_MUSIC_DIR") : def;
     DIR *d = opendir(dir);
     if (!d) return;
@@ -205,7 +208,7 @@ static uint32_t mci_status(uint32_t flags, uint32_t parms) {
         pthread_mutex_unlock(&lock);
         break;
     case 3:
-        r = (uint32_t)track_count;
+        r = (uint32_t)(track_count ? track_count : 1);
         break;
     case 4:
         r = playing ? (paused ? MCI_MODE_PAUSE : MCI_MODE_PLAY) : MCI_MODE_STOP;
@@ -229,6 +232,9 @@ static uint32_t mci_play(uint32_t flags, uint32_t parms) {
     pthread_mutex_lock(&lock);
     int from = flags & MCI_FROM ? (int)(MEM32(parms + 4) & 0xFF) : cur_track;
     end_track = flags & MCI_TO ? (int)(MEM32(parms + 8) & 0xFF) : track_count + 1;
+    /* The game plays "to" the last track's number, which would leave that track out (and
+       play nothing from the original CD, whose soundtrack is one track): it means the end. */
+    if (end_track >= track_count) end_track = track_count + 1;
     if (end_track <= from) end_track = from + 1;
     if (from < 2) from = 2;
     notify_hwnd = flags & MCI_NOTIFY ? MEM32(parms) : 0;
@@ -247,7 +253,6 @@ WINAPI_SHIM(WINMM, mciSendCommandA, 4) {
     switch (msg) {
     case MCI_OPEN:
         scan_tracks();
-        if (track_count < 2) return MCIERR_CANNOT_LOAD_DRIVER;
         opened = true;
         MEM32(parms + 4) = CD_DEVICE_ID;
         return 0;
@@ -272,7 +277,8 @@ WINAPI_SHIM(WINMM, mciSendCommandA, 4) {
         paused = false;
         return 0;
     case MCI_PLAY:
-        return opened ? mci_play(flags, parms) : MCIERR_DEVICE_NOT_READY;
+        if (!opened) return MCIERR_DEVICE_NOT_READY;
+        return track_count >= 2 ? mci_play(flags, parms) : 0;
     case MCI_SEEK:
     case MCI_SET:
         return 0;

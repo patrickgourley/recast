@@ -1,4 +1,4 @@
 # Functions replaced by host implementations in runtime/hle.c.
-5ed91b  # hand-written asm inflate: coroutine stack switching and flag-returning helpers
-5fe400  # CRT memcpy (memmove-safe); its tail-copy jump tables are indexed by negated counts
-5fe7e0  # CRT memmove, same tail-copy jump tables as memcpy
+5ef04b  # hand-written asm inflate: coroutine stack switching and flag-returning helpers
+5fc540  # CRT memcpy (memmove-safe); its tail-copy jump tables are indexed by negated counts
+5fc920  # CRT memmove, same tail-copy jump tables as memcpy

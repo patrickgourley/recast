@@ -561,6 +561,39 @@ static void D8RecordDraw(uint32_t type, uint32_t n, const std::function<uint32_t
 	}
 }
 
+// The game wrote into the back buffer's memory (Bink copies movie frames straight into it), but the
+// frame is drawn on the GPU: show those pixels as a full-screen picture at this point in the frame.
+static bool D8BackBufferWritten;
+static uint32_t D8MovieFrame;  // the last frame that showed such pixels; touch.inc treats it as a cutscene
+static void D8DrawBackBufferPixels()
+{
+	D8MovieFrame = GuiFrameCount + 1;
+	uint32_t rs[256], tss[8][32], tex[8];
+	memcpy(rs, RS, sizeof rs); memcpy(tss, TSS, sizeof tss); memcpy(tex, StageTex, sizeof tex);
+	RS[7] = RS[14] = RS[15] = RS[27] = RS[28] = RS[29] = 0;
+	RS[22] = 1;  // D3DCULL_NONE
+	StageTex[0] = D8BackBuffer; StageTex[1] = 0;
+	TSS[0][1] = TSS[0][4] = 2; TSS[0][2] = TSS[0][5] = 2;  // select the texture's colour and alpha
+	TSS[1][1] = TSS[1][4] = 1;  // stage 1 off
+	TSS[0][13] = TSS[0][14] = 3; TSS[0][16] = TSS[0][17] = 1; TSS[0][18] = 0;  // clamped, point-sampled
+	DrawCmd cmd;
+	cmd.first = (uint32_t)FrameVerts.size();
+	cmd.count = 6;
+	static const float corners[6][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 0 }, { 1, 1 }, { 0, 1 } };
+	for (const auto& c : corners)
+	{
+		HostVertex v{};
+		v.pos[0] = c[0] * 2 - 1; v.pos[1] = 1 - c[1] * 2; v.pos[2] = 0; v.pos[3] = 1;
+		memset(v.diffuse, 0xFF, 4);
+		v.uv0[0] = c[0]; v.uv0[1] = c[1];
+		FrameVerts.push_back(v);
+	}
+	SnapshotDrawState(cmd);
+	D8Commands().push_back(cmd);
+	Surfaces[D8BackBuffer].dirty = true;
+	memcpy(RS, rs, sizeof rs); memcpy(TSS, tss, sizeof tss); memcpy(StageTex, tex, sizeof tex);
+}
+
 static void D8Present()
 {
 	RenderTarget = D8BackBuffer;
@@ -668,8 +701,12 @@ static void InitD3D8()
 		{ 0, noInterface }, { 1, addRef }, { 2, release }, { 3, getDevice }, { 4, ok(16) }, { 5, ok(12) }, { 6, ok(4) },
 		{ 7, m(8, [](CPU* c, uint32_t) { W32(Arg(c, 2), 0); return 0x80004002u; }) },
 		{ 8, m(4, [](CPU* c, uint32_t) { D8SurfaceDesc(Arg(c, 0), Arg(c, 1)); return 0u; }) },
-		{ 9, m(12, [](CPU* c, uint32_t) { return D8LockSurface(Arg(c, 0), Arg(c, 1), Arg(c, 2)); }) },
-		{ 10, ok(0) },
+		{ 9, m(12, [](CPU* c, uint32_t) {
+			if (Arg(c, 0) == D8BackBuffer && !(Arg(c, 3) & 0x10)) D8BackBufferWritten = true;  // not D3DLOCK_READONLY
+			return D8LockSurface(Arg(c, 0), Arg(c, 1), Arg(c, 2)); }) },
+		{ 10, m(0, [](CPU* c, uint32_t) {
+			if (Arg(c, 0) == D8BackBuffer && D8BackBufferWritten) { D8BackBufferWritten = false; D8DrawBackBufferPixels(); }
+			return 0u; }) },
 	});
 
 	auto texLevel = [](CPU* c, uint32_t level) -> uint32_t {

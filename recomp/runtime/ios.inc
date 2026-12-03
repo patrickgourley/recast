@@ -9,6 +9,7 @@ static void IosPrepareEnvironment()
 	const char* documents = SDL_GetUserFolder(SDL_FOLDER_DOCUMENTS);
 	std::string docs = documents ? documents : bundle;
 	if (docs.back() != '/') docs += '/';
+	rename((docs + "recast.log").c_str(), (docs + "recast-previous.log").c_str());
 	freopen((docs + "recast.log").c_str(), "w", stderr);
 	dup2(fileno(stderr), fileno(stdout));
 	setvbuf(stderr, nullptr, _IOLBF, 0);

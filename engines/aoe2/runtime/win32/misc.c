@@ -15,6 +15,21 @@ typedef struct {
 static RegValue reg_values[256];
 static int n_reg_values;
 
+/* What the DVD's installer leaves in the registry. The game asks for CDPath
+   before single-player games, as its check that the disc is in; drive letters
+   map to the game folder, which holds the disc's files. */
+static void reg_install_defaults(void) {
+    static const char key[] = "HKLM\\Software\\Microsoft\\Microsoft Games\\Age of Empires\\2.0\\CDPath";
+    for (int i = 0; i < n_reg_values; i++)
+        if (!strcasecmp(reg_values[i].key, key)) return;
+    if (n_reg_values >= 256) return;
+    RegValue *v = &reg_values[n_reg_values++];
+    snprintf(v->key, sizeof v->key, "%s", key);
+    v->type = 1;
+    v->size = 4;
+    memcpy(v->data, "D:\\", 4);
+}
+
 static void reg_load(void) {
     static bool loaded;
     if (loaded) return;
@@ -22,9 +37,11 @@ static void reg_load(void) {
     char p[1024];
     snprintf(p, sizeof p, "%s/registry.bin", user_root);
     FILE *f = fopen(p, "rb");
-    if (!f) return;
-    n_reg_values = (int)fread(reg_values, sizeof *reg_values, 256, f);
-    fclose(f);
+    if (f) {
+        n_reg_values = (int)fread(reg_values, sizeof *reg_values, 256, f);
+        fclose(f);
+    }
+    reg_install_defaults();
 }
 
 static void reg_save(void) {

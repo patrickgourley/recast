@@ -2,7 +2,7 @@
 # One command from game discs to Mac and iPhone/iPad apps.
 # Usage: ./build.sh [--mac | --ios] [--separate] <game> [disc] [<game> [disc] ...]
 #   games:      hp1 (Philosopher's/Sorcerer's Stone), hp2 (Chamber of Secrets), hp3 (Prisoner of Azkaban),
-#               aoe2 (Age of Empires II: The Age of Kings)
+#               aoe2 (Age of Empires II: The Age of Kings, from the Age of Empires Collector's Edition DVD)
 #   disc:       a disc image (ISO, or a raw BIN/IMG) or mounted disc folder; only needed the first time,
 #               after which the game files in gamedata/<game> are reused
 #   --mac:      only the Mac app(s) (--mac-only works too); --ios: only the iPhone/iPad app(s)

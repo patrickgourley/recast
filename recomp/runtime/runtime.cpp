@@ -66,7 +66,7 @@ static const uint32_t HeapStart = 0x20000000, HeapEnd = 0x7F000000;
 static const uint32_t ShimBase = 0xF0000000;
 static const uint32_t ReturnToHost = 0xFFFFFFF0;
 
-static void fatal(const char* fmt, ...)
+[[noreturn]] static void fatal(const char* fmt, ...)
 {
 	va_list ap;
 	va_start(ap, fmt);

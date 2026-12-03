@@ -8,7 +8,7 @@ original x86 files.
 | Harry Potter and the Philosopher's / Sorcerer's Stone (PC, 2001) | `hp1` | Runs on Mac, iPhone and iPad; being tested |
 | Harry Potter and the Chamber of Secrets (PC, 2002) | `hp2` | Playable on Mac, iPhone and iPad |
 | Harry Potter and the Prisoner of Azkaban (PC, 2004) | `hp3` | Runs on Mac, iPhone and iPad; being tested |
-| Age of Empires II: The Age of Kings (PC, 1999) | `aoe2` | Runs on Mac and iPad. Imported from an installed 2.0 copy (`./build.sh aoe2 /path/to/installed/game`) whose `EMPIRES2.EXE` isn't encrypted; see [Age of Empires II](#age-of-empires-ii) |
+| Age of Empires II: The Age of Kings (PC, 1999) | `aoe2` | Runs on Mac, iPhone and iPad. Needs the [Age of Empires Collector's Edition DVD](#age-of-empires-ii), the release without copy protection |
 
 ### Philosopher's / Sorcerer's Stone
 
@@ -34,6 +34,7 @@ original x86 files.
   <img src="docs/screenshots/hp3-menu.jpg" width="32%" alt="The main menu">
   <img src="docs/screenshots/hp3-castle-steps.jpg" width="32%" alt="Harry and Hermione on the castle steps">
   <img src="docs/screenshots/hp3-courtyard.jpg" width="32%" alt="Harry, Ron and Hermione in the courtyard">
+  <img src="docs/screenshots/hp3-iphone.jpg" width="97%" alt="Playing on iPhone with the touch controls">
 </p>
 
 ### Age of Empires II: The Age of Kings
@@ -42,6 +43,7 @@ original x86 files.
   <img src="docs/screenshots/aoe2-menu.jpg" width="32%" alt="The main menu">
   <img src="docs/screenshots/aoe2-setup.jpg" width="32%" alt="Setting up a random map game">
   <img src="docs/screenshots/aoe2-town-center.jpg" width="32%" alt="A Town Center selected in a random map game">
+  <img src="docs/screenshots/aoe2-iphone.jpg" width="97%" alt="Playing on iPhone: tap to select and command, drag with two fingers to scroll">
 </p>
 
 No game files are included: you need your own copy of each PC game. The builds contain your game
@@ -86,11 +88,30 @@ Build any of the games, together or separately, for either platform or both:
 
 ## Age of Empires II
 
-recast supports The Age of Kings version 2.0 (`EMPIRES2.EXE` built 14 September 1999). Retail discs
-and Microsoft's patches ship that program encrypted by SafeDisc copy protection, and recast can't use
-an encrypted program: it doesn't decrypt or bypass copy protection, and it doesn't include or point to
-anything that does. The import (`games/aoe2/extract.sh`) checks the program and stops with an
-explanation if its code is encrypted. recast contains none of Microsoft's code; you supply the game.
+recast builds The Age of Kings from the **Age of Empires Collector's Edition DVD** (Microsoft, 2006),
+which holds all four games: Age of Empires, The Rise of Rome, The Age of Kings and The Conquerors.
+Earlier CD releases and Microsoft's patches ship the game program encrypted by SafeDisc copy
+protection. On this DVD, Microsoft shipped the patched Age of Kings program (version 2.0a)
+unencrypted, so building it involves no copy-protection removal by recast or by you.
+
+```sh
+./build.sh aoe2 /path/to/AOE.iso
+```
+
+The import (`games/aoe2/extract.sh`) takes the DVD or an image of it, uses the English edition
+(`AOE2_LANGUAGE=DE`, `FR` or `SP` picks another), and checks the program: any other `EMPIRES2.EXE`,
+or an encrypted one, stops it with an explanation. recast never decrypts or bypasses copy protection
+and doesn't point to anything that does. The intro movies need ffmpeg (`brew install ffmpeg`) to
+convert them for macOS and iOS.
+
+The game's own music was CD audio on the original Age of Kings CD, which the DVD doesn't have, so in
+play recast uses the DVD's soundtrack folder instead: 20 tracks from across the series. To hear the
+original soundtrack, also give a raw image of an Age of Kings CD (BIN/IMG or BlindWrite's B6I, not an
+ISO) when the game is first imported (or after deleting `gamedata/aoe2`); only its audio is read:
+
+```sh
+AOE2_MUSIC_CD=/path/to/aok-cd.bin ./build.sh aoe2 /path/to/AOE.iso
+```
 
 ## How it works
 

@@ -3,12 +3,14 @@
 (recomp/runtime/touch.inc).
 
 The atlas is raw RGBA (little-endian u32 width, u32 height, then pixels), cells of 128x128 in this
-order: 0 cast, 1 potion, 2 map, 3 menu, 4 jump, 5 skip, 6 stick ring, 7 stick knob.
+order: 0 cast, 1 potion, 2 map, 3 menu, 4 jump, 5 skip, 6 stick ring, 7 stick knob, and optionally
+8 use (a hand, for a game whose skip key is also its "use" key in play).
 
 Games can cut icons from their own menu art (games/hp2/make_controls.py does); this module also
 draws a full set in the same style, a gold ring around a dark disc with a gold glyph:
 
     controls_art.py glyphs <out.rgba> [preview.png]
+    controls_art.py glyphs+use <out.rgba> [preview.png]     (adds the use icon)
 """
 import math
 import struct
@@ -86,11 +88,16 @@ def _glyph_shapes(kind, c):
     if kind == "map":
         return [[(c - 160, c - 100), (c - 55, c - 130), (c + 55, c - 100), (c + 160, c - 130), (c + 160, c + 100),
                  (c + 55, c + 130), (c - 55, c + 100), (c - 160, c + 130)]]
+    if kind == "use":  # an open hand
+        fingers = [_rotated_bar(c + x, c - 20, c + x + lean, c - top, 44) for x, lean, top in
+                   ((-78, -14, 128), (-26, -4, 160), (26, 4, 152), (78, 14, 118))]
+        palm = [(c - 100, c - 40), (c + 100, c - 40), (c + 96, c + 70), (c + 60, c + 140), (c - 60, c + 140), (c - 96, c + 70)]
+        return fingers + [palm, _rotated_bar(c - 80, c + 70, c - 160, c - 10, 46)]
     raise ValueError(kind)
 
 
 def glyph_icon(kind):
-    """A gold ring around a dark disc with a gold glyph: jump, skip, wand, menu, potion or map."""
+    """A gold ring around a dark disc with a gold glyph: jump, skip, wand, menu, potion, map or use."""
     size = CELL * 4
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
@@ -118,7 +125,7 @@ def glyph_icon(kind):
 
 
 def write_atlas(cells, out, preview=None):
-    atlas = Image.new("RGBA", (CELL * 4, CELL * 2), (0, 0, 0, 0))
+    atlas = Image.new("RGBA", (CELL * 4, CELL * ((len(cells) + 3) // 4)), (0, 0, 0, 0))
     for i, c in enumerate(cells):
         atlas.paste(c, ((i % 4) * CELL, (i // 4) * CELL))
     with open(out, "wb") as f:
@@ -130,12 +137,13 @@ def write_atlas(cells, out, preview=None):
         shown.save(preview)
 
 
-def glyph_cells():
-    return [glyph_icon("wand"), glyph_icon("potion"), glyph_icon("map"), glyph_icon("menu"),
-            glyph_icon("jump"), glyph_icon("skip"), gold_ring(False), gold_ring(True)]
+def glyph_cells(use=False):
+    cells = [glyph_icon("wand"), glyph_icon("potion"), glyph_icon("map"), glyph_icon("menu"),
+             glyph_icon("jump"), glyph_icon("skip"), gold_ring(False), gold_ring(True)]
+    return cells + [glyph_icon("use")] if use else cells
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 3 or sys.argv[1] != "glyphs":
+    if len(sys.argv) < 3 or sys.argv[1] not in ("glyphs", "glyphs+use"):
         sys.exit(__doc__)
-    write_atlas(glyph_cells(), sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)
+    write_atlas(glyph_cells(sys.argv[1] == "glyphs+use"), sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)

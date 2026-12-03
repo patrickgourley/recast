@@ -2,13 +2,13 @@
 #include "win32/win32.h"
 
 /* Two-finger scrolling moves the camera the way the game's own minimap and
-   "go to" commands do: get the local player (0x41f840 on the game object at
-   0x6645c4) and call its set_view_loc(x, y, 0) at 0x4aca30, which clamps to
+   "go to" commands do: get the local player (0x41f8a0 on the game object at
+   0x6633d4) and call its set_view_loc(x, y, 0) at 0x4ace50, which clamps to
    the map. The view centre is a pair of floats in tiles at player+0x168.
    Found by diffing guest memory across arrow-key scrolls. */
-#define GAME_OBJECT 0x6645c4u
-#define GET_PLAYER 0x41f840u
-#define SET_VIEW_LOC 0x4aca30u
+#define GAME_OBJECT 0x6633d4u
+#define GET_PLAYER 0x41f8a0u
+#define SET_VIEW_LOC 0x4ace50u
 #define VIEW_X 0x168u
 #define VIEW_Y 0x16cu
 

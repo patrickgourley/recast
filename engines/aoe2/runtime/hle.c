@@ -12,7 +12,7 @@ static void guest_ret(CPU *c, uint32_t eax) {
     c->esp += 4;
 }
 
-/* 0x5ed91b: streaming raw-deflate decoder.
+/* 0x5ef04b: streaming raw-deflate decoder.
    int inflate_chunk(u8 *in, u32 in_off, u32 *in_len, u8 *out, u32 out_off,
                      u32 *out_len, void *state, int final)
    Decodes from in+in_off until the output is full or input runs out, then writes
@@ -51,7 +51,7 @@ static int stream_slot(uint32_t state, uint32_t next_in) {
     return free_slot;
 }
 
-void f_005ed91b(CPU *c) {
+void f_005ef04b(CPU *c) {
     uint32_t in = ARG(0) + ARG(1), in_len_p = ARG(2);
     uint32_t out = ARG(3) + ARG(4), out_len_p = ARG(5);
     uint32_t state = ARG(6);
@@ -73,11 +73,11 @@ void f_005ed91b(CPU *c) {
     guest_ret(c, ok ? 0 : 0xFFFFFFFFu);
 }
 
-/* 0x5fe400 memcpy and 0x5fe7e0 memmove: MSVC's memcpy also has memmove semantics. */
+/* 0x5fc540 memcpy and 0x5fc920 memmove: MSVC's memcpy also has memmove semantics. */
 static void crt_memmove(CPU *c) {
     uint32_t dst = ARG(0), src = ARG(1), n = ARG(2);
     memmove(M + dst, M + src, n);
     guest_ret(c, dst);
 }
-void f_005fe400(CPU *c) { crt_memmove(c); }
-void f_005fe7e0(CPU *c) { crt_memmove(c); }
+void f_005fc540(CPU *c) { crt_memmove(c); }
+void f_005fc920(CPU *c) { crt_memmove(c); }
