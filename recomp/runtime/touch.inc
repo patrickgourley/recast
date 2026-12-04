@@ -554,12 +554,8 @@ static bool OverlayInit(SDL_GPUCommandBuffer* cb)
 	fread(pixels.data(), 1, pixels.size(), f);
 	fclose(f);
 
-	SDL_GPUShaderCreateInfo si = {};
-	si.code = (const Uint8*)OverlayShaderSource; si.code_size = strlen(OverlayShaderSource); si.format = SDL_GPU_SHADERFORMAT_MSL;
-	si.entrypoint = "overlay_vs"; si.stage = SDL_GPU_SHADERSTAGE_VERTEX; si.num_uniform_buffers = 1;
-	SDL_GPUShader* vs = SDL_CreateGPUShader(Gpu, &si);
-	si.entrypoint = "overlay_fs"; si.stage = SDL_GPU_SHADERSTAGE_FRAGMENT; si.num_uniform_buffers = 0; si.num_samplers = 1;
-	SDL_GPUShader* fs = SDL_CreateGPUShader(Gpu, &si);
+	SDL_GPUShader* vs = GpuShader(OverlayShaderSource, "overlay_vs", SPIRV(overlay_vert), SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
+	SDL_GPUShader* fs = GpuShader(OverlayShaderSource, "overlay_fs", SPIRV(overlay_frag), SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0);
 	if (!vs || !fs) { fprintf(stderr, "recomp: overlay shader failed: %s\n", SDL_GetError()); return false; }
 	SDL_GPUColorTargetDescription ctd = {};
 	ctd.format = GpuSwapFormat;

@@ -11,6 +11,11 @@ ANDROID_JAR="$(ls -d "$ANDROID_HOME"/platforms/android-*/android.jar 2>/dev/null
   exit 1
 }
 NDK_BIN="$NDK/toolchains/llvm/prebuilt/darwin-x86_64/bin"
+GLSLC="$(ls "$NDK"/shader-tools/*/glslc 2>/dev/null | head -1)"
+[ -x "$GLSLC" ] || {
+  echo "the Android build needs the NDK's shader compiler ($NDK/shader-tools/*/glslc), missing from this NDK" >&2
+  exit 1
+}
 NDK_CC="$NDK_BIN/clang --target=aarch64-linux-android$ANDROID_API -fPIC"
 NDK_CXX="$NDK_BIN/clang++ --target=aarch64-linux-android$ANDROID_API -fPIC"
 NDK_CMAKE="-DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=$ANDROID_API"

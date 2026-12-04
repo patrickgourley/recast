@@ -4,8 +4,8 @@
 # gigabytes); copy each one to the device with platform/android/push_game.sh.
 # Usage: platform/android/build_android.sh <game>[,<game>...]
 #   one game:  build/<game>/<game>.apk      several: build/recast/recast.apk
-# For now Android builds the Age of Empires games (engines/genie); the Unreal games' renderer needs
-# Vulkan shaders first. APKs are signed with a local debug key (build/android/debug.keystore).
+# The Unreal games need recomp/build.sh <game> run first (it generates their C++). APKs are signed
+# with a local debug key (build/android/debug.keystore).
 set -e
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 . "$ROOT/platform/android/ndk.sh"
@@ -29,11 +29,40 @@ mkdir -p "$OBJ" "$WORK/apk/lib/arm64-v8a" "$WORK/assets/Games" "$WORK/res/mipmap
 
 # Each game's engine, then the list of games and recast's runtime, linked into libmain.so, which SDL's
 # Java launcher loads after libSDL3.so.
+ENGINE_OBJS="$WORK/engine-objs.txt"
+: > "$ENGINE_OBJS"
+export NDK_CXX RT
 for g in $GAMES; do
-  engine="$(. "$ROOT/games/$g/game.conf"; echo "${ENGINE:-unreal}")"
-  [ "$engine" = genie ] || { echo "$g: Android builds don't support this game's engine yet" >&2; exit 1; }
-  "$ROOT/engines/genie/build.sh" "$g" android "$ROOT/build/$g/android/engine"
+  GOBJ="$ROOT/build/$g/android/engine"
+  mkdir -p "$GOBJ"
+  if [ "$(. "$ROOT/games/$g/game.conf"; echo "${ENGINE:-unreal}")" = genie ]; then
+    "$ROOT/engines/genie/build.sh" "$g" android "$GOBJ"
+    printf '%s\n%s\n' "$GOBJ/genie.o" "$GOBJ/game_info.o" >> "$ENGINE_OBJS"
+    continue
+  fi
+  GEN="$ROOT/build/$g/recomp"
+  [ -f "$GEN/game_info.cpp" ] || { echo "run recomp/build.sh $g first" >&2; exit 1; }
+  export GOBJ
+  for name in $(. "$ROOT/games/$g/game.conf"; echo "$MODULES" | awk 'NF{print $1}'); do ls "$GEN/$name"/*.cpp; done | while read -r f; do
+    o="$GOBJ/$(basename "$f" .cpp).o"
+    echo "$o" >> "$ENGINE_OBJS"
+    if [ ! -f "$o" ] || [ "$f" -nt "$o" ] || [ "$RT/x86rt.h" -nt "$o" ] || [ "$RT/x86gen.h" -nt "$o" ]; then printf '%s\0' "$f"; fi
+  done | xargs -0 -P "$(sysctl -n hw.ncpu)" -n 1 sh -c '$NDK_CXX -std=c++17 -O2 -w -I"$RT" -fno-strict-aliasing -c "$1" -o "$GOBJ/$(basename "$1" .cpp).o"' sh
+  $NDK_CXX -std=c++17 -O2 -w -I"$RT" -c "$GEN/game_info.cpp" -o "$GOBJ/game_info.o"
+  echo "$GOBJ/game_info.o" >> "$ENGINE_OBJS"
 done
+
+# The renderer's shaders, compiled to SPIR-V for Vulkan and embedded in the runtime (spirv_shaders.h).
+{
+  for f in "$RT"/shaders/*.vert "$RT"/shaders/*.frag; do
+    name="$(basename "$f" | tr . _)"
+    "$GLSLC" --target-env=vulkan1.0 -O "$f" -o "$OBJ/$name.spv"
+    # Vulkan reads SPIR-V as 32-bit words, so the bytes must be 4-byte aligned.
+    printf 'alignas(4) static const Uint8 spirv_%s[] = {' "$name"
+    od -An -v -tu1 "$OBJ/$name.spv" | tr -s ' \n' ',' | sed 's/^,//; s/,$//'
+    printf '};\n'
+  done
+} > "$OBJ/spirv_shaders.h"
 {
   printf '#include "game.h"\nextern "C" {\n'
   for g in $GAMES; do printf 'extern const GameInfo game_%s;\n' "$g"; done
@@ -42,19 +71,29 @@ done
   printf ' };\nconst unsigned RecompGameCount = sizeof(RecompGames) / sizeof(RecompGames[0]);\n}\n'
 } > "$OBJ/game_list.cpp"
 $NDK_CXX -std=c++17 -O2 -w -I"$RT" -c "$OBJ/game_list.cpp" -o "$OBJ/game_list.o"
-$NDK_CXX -std=c++17 -O1 -g -w -I"$RT" -I"$DEPS/include" -c "$RT/runtime.cpp" -o "$OBJ/runtime.o"
+$NDK_CXX -std=c++17 -O1 -g -w -I"$RT" -I"$OBJ" -I"$DEPS/include" -c "$RT/runtime.cpp" -o "$OBJ/runtime.o"
 set -- "$OBJ/game_list.o" "$OBJ/runtime.o"
-for g in $GAMES; do set -- "$@" "$ROOT/build/$g/android/engine/genie.o" "$ROOT/build/$g/android/engine/game_info.o"; done
+while IFS= read -r o; do set -- "$@" "$o"; done < "$ENGINE_OBJS"
 $NDK_CXX -shared -o "$WORK/apk/lib/arm64-v8a/libmain.so" "$@" -L"$DEPS/lib" -lSDL3 -lopenal -lvorbisfile -lvorbis -logg \
   -lz -lmediandk -landroid -llog -lOpenSLES -static-libstdc++ -Wl,-z,max-page-size=16384 -Wl,--no-undefined
 cp "$DEPS/lib/libSDL3.so" "$WORK/apk/lib/arm64-v8a/"
 
-# Assets: the fonts, and with several games the picker's background and cards.
+# Assets: the fonts; each Unreal game's launcher and touch-control art (in Games/<id>/, unpacked at
+# start-up beside the game's files); and with several games the picker's background and cards.
 rm -rf "$WORK/assets"; mkdir -p "$WORK/assets/fonts"
 cp "$DEPS"/fonts/Liberation*-Regular.ttf "$DEPS"/fonts/Liberation*-Bold.ttf "$WORK/assets/fonts/"
 cp "$DEPS/fonts/LICENSE" "$WORK/assets/fonts/LICENSE-Liberation"
 for g in $GAMES; do
   "$ROOT/platform/icon.sh" "$g"
+  (
+    . "$ROOT/games/common.sh" "$g"
+    [ "$ENGINE" = genie ] && exit 0
+    mkdir -p "$WORK/assets/Games/$g"
+    cp "$LAUNCHER_EXE" "$WORK/assets/Games/$g/$GAME_EXE"
+    CONTROLS="$GAME_BUILD/ios/controls.rgba"
+    [ -f "$CONTROLS" ] || "$ROOT/games/$g/make_controls.sh"
+    cp "$CONTROLS" "$WORK/assets/Games/$g/controls.rgba"
+  )
   if [ "$NAME" = recast ]; then
     mkdir -p "$WORK/assets/Games/$g"
     "$PY" "$ROOT/platform/ios/picker_art.py" card "$ROOT/build/$g/icon.png" "$(. "$ROOT/games/$g/game.conf"; echo "${SERIES:-}")" \
@@ -69,6 +108,12 @@ if [ "$NAME" = recast ]; then
 fi
 sips -z 192 192 -s format png "$ICON" --out "$WORK/res/mipmap-xxxhdpi/ic_launcher.png" >/dev/null
 
+# The Unreal games draw with Vulkan, so an app with any of them is only offered to devices that have it.
+VULKAN_FEATURE=""
+for g in $GAMES; do
+  [ "$(. "$ROOT/games/$g/game.conf"; echo "${ENGINE:-unreal}")" = genie ] && continue
+  VULKAN_FEATURE='<uses-feature android:name="android.hardware.vulkan.version" android:version="0x400000" android:required="true" />'
+done
 cat > "$WORK/AndroidManifest.xml" <<EOF
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="$PACKAGE"
@@ -76,6 +121,7 @@ cat > "$WORK/AndroidManifest.xml" <<EOF
     <uses-feature android:glEsVersion="0x00020000" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.hardware.gamepad" android:required="false" />
+    $VULKAN_FEATURE
     <application android:label="$SHOWN" android:icon="@mipmap/ic_launcher" android:allowBackup="false"
         android:theme="@android:style/Theme.NoTitleBar.Fullscreen" android:hardwareAccelerated="true"
         android:extractNativeLibs="false">

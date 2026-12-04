@@ -7,7 +7,7 @@
 #   disc:       a disc image (ISO, or a raw BIN/IMG) or mounted disc folder; only needed the first time,
 #               after which the game files in gamedata/<game> are reused
 #   --mac, --ios, --android: only those platforms' apps (any combination); without any, every platform
-#               whose tools are installed. Android builds the Age of Empires games only, for now
+#               whose tools are installed
 #   --separate: with several games, an app for each instead of one app that starts with a game picker
 # Examples:
 #   ./build.sh hp1 ~/Downloads/hp1.img                  # HP1 for Mac and iPhone/iPad
@@ -116,23 +116,19 @@ Mac:         $(echo "$out" | tail -1 | sed 's/^built //')"
 iPhone/iPad: $(echo "$out" | tail -1 | sed 's/^built //') (install with Sideloadly or AltStore)"
   fi
   if [ "$ANDROID" = 1 ]; then
-    # Only the games Android builds yet (the Genie engine's); the rest are left out of its app.
-    supported=""; skipped=""
-    for g in $(echo "$b" | tr ',' ' '); do
-      if [ "$(engine "$g")" = genie ]; then supported="$supported,$g"; else skipped="$skipped $g"; fi
-    done
-    [ -z "$skipped" ] || echo "Android: leaving out$skipped (their engine isn't on Android yet)" >&2
-    if [ -n "$supported" ]; then
-      supported="${supported#,}"
-      step "Android app ($supported)"
-      out="$(platform/android/build_android.sh "$supported")" || exit 1
-      case "$supported" in
-        *,*) app=local.recast.app ;;
-        *) app="$(. "$ROOT/games/common.sh" "$supported"; echo "$BUNDLE_ID")" ;;
-      esac
-      OUTPUTS="$OUTPUTS
-Android:     $(echo "$out" | tail -1 | sed 's/^built //') (copy each game over with platform/android/push_game.sh <game> $app)"
+    step "Android app ($b)"
+    if ! out="$(platform/android/build_android.sh "$b")"; then
+      # Android came along because its tools are installed; the apps that were asked for still count.
+      [ "$CHOSEN" = 1 ] && exit 1
+      echo "the Android app didn't build (above); the other apps did. Use --mac and/or --ios to leave Android out" >&2
+      continue
     fi
+    case "$b" in
+      *,*) app=local.recast.app ;;
+      *) app="$(. "$ROOT/games/common.sh" "$b"; echo "$BUNDLE_ID")" ;;
+    esac
+    OUTPUTS="$OUTPUTS
+Android:     $(echo "$out" | tail -1 | sed 's/^built //') (copy each game over with platform/android/push_game.sh <game> $app)"
   fi
 done
 

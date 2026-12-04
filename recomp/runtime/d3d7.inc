@@ -309,6 +309,29 @@ static SDL_GPUShader* GpuPresentFS;
 static SDL_GPUGraphicsPipeline* GpuPresentPipe;
 static SDL_GPUSampler* GpuPresentSampler;
 static SDL_GPUTextureFormat GpuSwapFormat = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;
+static SDL_GPUTextureFormat GpuDepthFormat = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
+
+// The shaders are Metal source here and, on Android (Vulkan), SPIR-V compiled from shaders/ by
+// platform/android/build_android.sh; the two sets must match.
+#ifdef __ANDROID__
+#include "spirv_shaders.h"
+#define GPU_SHADER_FORMAT SDL_GPU_SHADERFORMAT_SPIRV
+#define SPIRV(name) spirv_##name, sizeof(spirv_##name)
+#else
+#define GPU_SHADER_FORMAT SDL_GPU_SHADERFORMAT_MSL
+#define SPIRV(name) nullptr, 0
+#endif
+
+static SDL_GPUShader* GpuShader(const char* msl, const char* mslEntry, const Uint8* spirv, size_t spirvSize,
+	SDL_GPUShaderStage stage, Uint32 samplers, Uint32 uniformBuffers)
+{
+	SDL_GPUShaderCreateInfo si = {};
+	if (spirv) { si.code = spirv; si.code_size = spirvSize; si.entrypoint = "main"; }
+	else { si.code = (const Uint8*)msl; si.code_size = strlen(msl); si.entrypoint = mslEntry; }
+	si.format = GPU_SHADER_FORMAT; si.stage = stage;
+	si.num_samplers = samplers; si.num_uniform_buffers = uniformBuffers;
+	return SDL_CreateGPUShader(Gpu, &si);
+}
 
 static const char* GpuShaderSource = R"MSL(
 #include <metal_stdlib>
@@ -430,19 +453,25 @@ static bool GpuInit()
 	static bool failed = false;
 	if (failed) return false;
 	SDL_InitSubSystem(SDL_INIT_VIDEO);
-	Gpu = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_MSL, false, nullptr);
+	Gpu = SDL_CreateGPUDevice(GPU_SHADER_FORMAT, getenv("RECOMP_GPU_DEBUG") != nullptr, nullptr);
 	if (!Gpu) { failed = true; fprintf(stderr, "recomp: SDL_CreateGPUDevice failed: %s\n", SDL_GetError()); return false; }
-	SDL_GPUShaderCreateInfo si = {};
-	si.code = (const Uint8*)GpuShaderSource; si.code_size = strlen(GpuShaderSource); si.format = SDL_GPU_SHADERFORMAT_MSL;
-	si.entrypoint = "vs_main"; si.stage = SDL_GPU_SHADERSTAGE_VERTEX;
-	GpuVS = SDL_CreateGPUShader(Gpu, &si);
-	si.entrypoint = "fs_main"; si.stage = SDL_GPU_SHADERSTAGE_FRAGMENT; si.num_samplers = 2; si.num_uniform_buffers = 1;
-	GpuFS = SDL_CreateGPUShader(Gpu, &si);
-	si.entrypoint = "present_vs"; si.stage = SDL_GPU_SHADERSTAGE_VERTEX; si.num_samplers = 0; si.num_uniform_buffers = 0;
-	GpuPresentVS = SDL_CreateGPUShader(Gpu, &si);
-	si.entrypoint = "present_fs"; si.stage = SDL_GPU_SHADERSTAGE_FRAGMENT; si.num_samplers = 1; si.num_uniform_buffers = 1;
-	GpuPresentFS = SDL_CreateGPUShader(Gpu, &si);
-	if (!GpuVS || !GpuFS || !GpuPresentVS || !GpuPresentFS) { fprintf(stderr, "recomp: shader creation failed: %s\n", SDL_GetError()); return false; }
+	GpuVS = GpuShader(GpuShaderSource, "vs_main", SPIRV(d3d_vert), SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
+	GpuFS = GpuShader(GpuShaderSource, "fs_main", SPIRV(d3d_frag), SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1);
+	GpuPresentVS = GpuShader(GpuShaderSource, "present_vs", SPIRV(present_vert), SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
+	GpuPresentFS = GpuShader(GpuShaderSource, "present_fs", SPIRV(present_frag), SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
+	if (!GpuVS || !GpuFS || !GpuPresentVS || !GpuPresentFS)
+	{
+		fprintf(stderr, "recomp: shader creation failed: %s\n", SDL_GetError());
+		for (SDL_GPUShader** s : { &GpuVS, &GpuFS, &GpuPresentVS, &GpuPresentFS })
+			if (*s) { SDL_ReleaseGPUShader(Gpu, *s); *s = nullptr; }
+		SDL_DestroyGPUDevice(Gpu);
+		Gpu = nullptr;
+		failed = true;
+		return false;
+	}
+	// 32-bit float depth isn't guaranteed on Vulkan; 16-bit is.
+	for (SDL_GPUTextureFormat f : { SDL_GPU_TEXTUREFORMAT_D32_FLOAT, SDL_GPU_TEXTUREFORMAT_D24_UNORM, SDL_GPU_TEXTUREFORMAT_D16_UNORM })
+		if (SDL_GPUTextureSupportsFormat(Gpu, f, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET)) { GpuDepthFormat = f; break; }
 	SDL_GPUSamplerCreateInfo psi = {};
 	psi.min_filter = psi.mag_filter = SDL_GPU_FILTER_LINEAR;
 	psi.address_mode_u = psi.address_mode_v = psi.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
@@ -477,7 +506,7 @@ static void GpuEnsureTargets(uint32_t w, uint32_t h)
 	ti.type = SDL_GPU_TEXTURETYPE_2D; ti.width = w; ti.height = h; ti.layer_count_or_depth = 1; ti.num_levels = 1;
 	ti.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM; ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
 	GpuColor = SDL_CreateGPUTexture(Gpu, &ti);
-	ti.format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT; ti.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
+	ti.format = GpuDepthFormat; ti.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
 	GpuDepth = SDL_CreateGPUTexture(Gpu, &ti);
 	GpuTargetW = w; GpuTargetH = h;
 }
@@ -497,8 +526,10 @@ static SDL_GPUGraphicsPipeline* GpuPipeline(const PipelineKey& k)
 	SDL_GPUColorTargetDescription ctd = {};
 	ctd.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
 	ctd.blend_state.enable_blend = k.blend;
-	ctd.blend_state.src_color_blendfactor = ctd.blend_state.src_alpha_blendfactor = BlendFactor(k.src);
-	ctd.blend_state.dst_color_blendfactor = ctd.blend_state.dst_alpha_blendfactor = BlendFactor(k.dst);
+	// With blending off the factors should be ignored, but the Android emulator's Vulkan applies them
+	// anyway; the game's leftover ZERO/ONE would then keep every pixel as it was.
+	ctd.blend_state.src_color_blendfactor = ctd.blend_state.src_alpha_blendfactor = k.blend ? BlendFactor(k.src) : SDL_GPU_BLENDFACTOR_ONE;
+	ctd.blend_state.dst_color_blendfactor = ctd.blend_state.dst_alpha_blendfactor = k.blend ? BlendFactor(k.dst) : SDL_GPU_BLENDFACTOR_ZERO;
 	ctd.blend_state.color_blend_op = ctd.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
 	SDL_GPUGraphicsPipelineCreateInfo pi = {};
 	pi.vertex_shader = GpuVS; pi.fragment_shader = GpuFS;
@@ -515,13 +546,21 @@ static SDL_GPUGraphicsPipeline* GpuPipeline(const PipelineKey& k)
 	// D3DCULL_CCW (3) culls triangles that wind counter-clockwise on screen, keeping clockwise ones;
 	// Metal's winding is in the same (y-down) window space.
 	pi.rasterizer_state.front_face = k.cull == 3 ? SDL_GPU_FRONTFACE_CLOCKWISE : SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
-	if (k.zbias) { pi.rasterizer_state.enable_depth_bias = true; pi.rasterizer_state.depth_bias_constant_factor = -(float)k.zbias * 4.0f; pi.rasterizer_state.depth_bias_slope_factor = -(float)k.zbias * 0.5f; }
+	if (k.zbias)
+	{
+		// The constant bias counts the depth format's smallest steps, tuned on 32-bit float depth
+		// (about 2^-23 near the far plane); 24-bit steps are 2^-24 and 16-bit ones 2^-16.
+		float unit = GpuDepthFormat == SDL_GPU_TEXTUREFORMAT_D16_UNORM ? 1.0f / 128.0f : GpuDepthFormat == SDL_GPU_TEXTUREFORMAT_D24_UNORM ? 2.0f : 1.0f;
+		pi.rasterizer_state.enable_depth_bias = true;
+		pi.rasterizer_state.depth_bias_constant_factor = -(float)k.zbias * 4.0f * unit;
+		pi.rasterizer_state.depth_bias_slope_factor = -(float)k.zbias * 0.5f;
+	}
 	static const bool noDepth = getenv("RECOMP_NODEPTH") != nullptr;
 	pi.depth_stencil_state.enable_depth_test = k.zenable && !noDepth;
 	pi.depth_stencil_state.enable_depth_write = k.zenable && k.zwrite;
 	pi.depth_stencil_state.compare_op = CompareOp(k.zfunc);
 	pi.target_info.color_target_descriptions = &ctd; pi.target_info.num_color_targets = 1;
-	pi.target_info.has_depth_stencil_target = true; pi.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
+	pi.target_info.has_depth_stencil_target = true; pi.target_info.depth_stencil_format = GpuDepthFormat;
 	SDL_GPUGraphicsPipeline* p = SDL_CreateGPUGraphicsPipeline(Gpu, &pi);
 	if (!p) fprintf(stderr, "recomp: pipeline creation failed: %s\n", SDL_GetError());
 	GpuPipelines[k] = p;
@@ -758,7 +797,7 @@ static void GpuRunTargetPasses(SDL_GPUCommandBuffer* cb)
 		{
 			SDL_GPUTextureCreateInfo ti = {};
 			ti.type = SDL_GPU_TEXTURETYPE_2D; ti.width = s.w; ti.height = s.h; ti.layer_count_or_depth = 1; ti.num_levels = 1;
-			ti.format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT; ti.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
+			ti.format = GpuDepthFormat; ti.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
 			depth = SDL_CreateGPUTexture(Gpu, &ti);
 		}
 		if (s.tex && depth) GpuRunCommands(cb, s.tex, depth, s.w, s.h, pass.cmds);
@@ -778,6 +817,7 @@ static void GpuPresentFrame()
 		if (!GpuWindowClaimed && HostWindow)
 		{
 			GpuWindowClaimed = SDL_ClaimWindowForGPUDevice(Gpu, HostWindow);
+			if (!GpuWindowClaimed) fprintf(stderr, "recomp: cannot draw to the window: %s\n", SDL_GetError());
 			// One frame in flight: input shows up on screen a frame sooner.
 			if (GpuWindowClaimed) SDL_SetGPUAllowedFramesInFlight(Gpu, 1);
 			if (GpuWindowClaimed) GpuSwapFormat = SDL_GetGPUSwapchainTextureFormat(Gpu, HostWindow);
@@ -825,6 +865,8 @@ static void GpuPresentFrame()
 		GuestGil.unlock();
 		bool acquired = SDL_WaitAndAcquireGPUSwapchainTexture(cb, HostWindow, &swap, &sw, &sh);
 		GuestGil.lock();
+		static int acquireFailures;
+		if (!acquired && acquireFailures++ < 3) fprintf(stderr, "recomp: no swapchain image: %s\n", SDL_GetError());
 		if (acquired && swap)
 		{
 			TouchOverlayPrepare(cb);

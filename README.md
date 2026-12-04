@@ -1,13 +1,13 @@
 # recast
 
-Classic PC games running natively on Apple Silicon Macs, iPhone and iPad, and (for the Age of
-Empires games, so far) Android, recompiled from their original x86 files.
+Classic PC games running natively on Apple Silicon Macs, iPhone, iPad and Android, recompiled from
+their original x86 files.
 
 | Game | Id | Status |
 | --- | --- | --- |
-| Harry Potter and the Philosopher's / Sorcerer's Stone (PC, 2001) | `hp1` | Runs on Mac, iPhone and iPad; being tested |
-| Harry Potter and the Chamber of Secrets (PC, 2002) | `hp2` | Playable on Mac, iPhone and iPad |
-| Harry Potter and the Prisoner of Azkaban (PC, 2004) | `hp3` | Runs on Mac, iPhone and iPad; being tested |
+| Harry Potter and the Philosopher's / Sorcerer's Stone (PC, 2001) | `hp1` | Runs on Mac, iPhone, iPad and [Android](#android); being tested |
+| Harry Potter and the Chamber of Secrets (PC, 2002) | `hp2` | Playable on Mac, iPhone and iPad; runs on [Android](#android) |
+| Harry Potter and the Prisoner of Azkaban (PC, 2004) | `hp3` | Runs on Mac, iPhone, iPad and [Android](#android); being tested |
 | Age of Empires (PC, 1997) | `aoe1` | Runs on Mac, iPhone, iPad and [Android](#android); being tested. Needs the [Age of Empires Collector's Edition DVD](#age-of-empires), the release without copy protection |
 | Age of Empires: The Rise of Rome (PC, 1998) | `aoe1ror` | Runs on Mac, iPhone, iPad and [Android](#android); being tested. Same DVD |
 | Age of Empires II: The Age of Kings (PC, 1999) | `aoe2` | Runs on Mac, iPhone and iPad, and [Android](#android). Same DVD |
@@ -100,9 +100,8 @@ Build any of the games, together or separately, for any platforms (without `--ma
 > on 64-bit ARM devices running Android 8 or later, but expect rough edges, and please open an issue
 > with what you find.
 
-Android builds the Age of Empires games so far; the Harry Potter games' renderer needs its shaders
-ported to Vulkan first, so `./build.sh` leaves them out of Android apps. The build needs the Android
-SDK with an NDK, build tools and a platform (with Android Studio, or
+Every game builds for Android (the Harry Potter games need a device with Vulkan, which is nearly all
+of them since Android 10). The build needs the Android SDK with an NDK, build tools and a platform (with Android Studio, or
 `brew install --cask android-commandlinetools` and `sdkmanager "platforms;android-36"
 "build-tools;37.0.0" "ndk;30.0.16248370"`) and a JDK (`brew install openjdk`).
 
@@ -113,7 +112,7 @@ to `Android/data/local.recast.app/files/Games/<game>/Game` on the device's stora
 app, its app id in place of `local.recast.app`). The app shows only the games it finds there, and
 says where to put them if there are none. APKs are signed with a local debug key.
 
-## Controls on iPhone and iPad
+## Controls on iPhone, iPad and Android
 
 - **Touch:** left stick moves, drag to look, tap something to cast at it, plus on-screen buttons.
 - **Apple Pencil:** works like a finger. Squeeze and hold to aim, release to cast.
@@ -154,7 +153,7 @@ Music:
 ## How it works
 
 `recomp/x86recomp.py` translates a game's engine DLLs from x86 to C++, and a small runtime
-(`recomp/runtime/`) stands in for Windows: Win32, Direct3D 7 and 8 on Metal (via SDL3), DirectInput,
+(`recomp/runtime/`) stands in for Windows: Win32, Direct3D 7 and 8 on Metal or Vulkan (via SDL3), DirectInput,
 OpenAL and waveOut audio. The original engine code runs unchanged, so the games play exactly like the
 PC releases. The Age of Empires games run on Ensemble's Genie engine, which has its own recompiler
 and runtime (`engines/genie/`); recast's starts it when one is picked.

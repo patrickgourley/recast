@@ -1310,9 +1310,30 @@ static void RegisterDataImports()
 #include "config.inc"
 
 
+#ifdef __ANDROID__
+// Android apps carry each game's launcher and touch-control art as assets, which only SDL can read;
+// the code that opens them by path gets a copy in the app's private storage. Empty if that fails.
+static std::string AndroidUnpackAsset(const std::string& asset)
+{
+	const char* storage = SDL_GetAndroidInternalStoragePath();
+	if (!storage) return "";
+	std::string out = std::string(storage) + "/" + asset;
+	size_t size = 0;
+	void* data = SDL_LoadFile(asset.c_str(), &size);
+	if (!data) { fprintf(stderr, "recomp: the app has no %s\n", asset.c_str()); return ""; }
+	for (size_t slash = out.find('/', 1); slash != std::string::npos; slash = out.find('/', slash + 1))
+		mkdir(out.substr(0, slash).c_str(), 0755);
+	bool saved = SDL_SaveFile(out.c_str(), data, size);
+	if (!saved) fprintf(stderr, "recomp: cannot unpack %s: %s\n", asset.c_str(), SDL_GetError());
+	SDL_free(data);
+	return saved ? out : "";
+}
+#endif
+
 // Apps keep each game in Games/<id>/: its data in Game/, the launcher executable and the
-// touch-control art (iOS: in the bundle; the Mac apps and Android: RECOMP_GAMES_DIR). Running from the checkout,
-// RECOMP_GAME and RECOMP_EXE say where things are instead.
+// touch-control art (iOS: in the bundle; the Mac apps: RECOMP_GAMES_DIR; Android: the data in
+// RECOMP_GAMES_DIR, the rest in the app). Running from the checkout, RECOMP_GAME and RECOMP_EXE say
+// where things are instead.
 static void SetGamePaths()
 {
 	std::string base;
@@ -1326,6 +1347,15 @@ static void SetGamePaths()
 	setenv("RECOMP_GAME", (dir + "Game").c_str(), 1);
 	setenv("RECOMP_EXE", (dir + GAME_EXE).c_str(), 1);
 	setenv("RECOMP_CONTROLS", (dir + "controls.rgba").c_str(), 1);
+#ifdef __ANDROID__
+	if (!Game->run)
+	{
+		std::string asset = std::string("Games/") + Game->id + "/";
+		std::string exe = AndroidUnpackAsset(asset + GAME_EXE), controls = AndroidUnpackAsset(asset + "controls.rgba");
+		if (!exe.empty()) setenv("RECOMP_EXE", exe.c_str(), 1);
+		if (!controls.empty()) setenv("RECOMP_CONTROLS", controls.c_str(), 1);
+	}
+#endif
 }
 
 static int GuestMain(int argc, char** argv)

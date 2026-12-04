@@ -28,6 +28,22 @@ static void AndroidPrepareEnvironment()
 	setenv("RECOMP_DOCS", docs.c_str(), 1);
 	setenv("RECOMP_GAMES_DIR", (files + "Games").c_str(), 1);
 	setenv("REFLAUNCH_NO_WINDOW", "1", 1);
+	// Settings for testing (RECOMP_FPS=1 and the like), one NAME=value per line (# starts a comment),
+	// in env.txt beside Games/ (where adb can write): Android apps have no command line.
+	if (FILE* env = fopen((files + "env.txt").c_str(), "r"))
+	{
+		char* line = nullptr;
+		size_t cap = 0;
+		while (getline(&line, &cap, env) > 0)
+		{
+			line[strcspn(line, "\r\n")] = 0;
+			char* eq = strchr(line, '=');
+			if (line[0] != '#' && eq && eq != line) { *eq = 0; setenv(line, eq + 1, 1); }
+		}
+		free(line);
+		fclose(env);
+	}
+	if (const char* shots = getenv("RECOMP_SHOT_DIR")) mkdir(shots, 0755);
 	SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
 	// Touches and the stylus are handled directly (touch.inc), not as pretend mouse input.
 	SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");

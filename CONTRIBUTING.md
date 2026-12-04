@@ -56,7 +56,15 @@ platform/android/push_game.sh aoe2          # copy the game's files over, once
 ```
 
 The game's log is at `Android/data/<app id>/files/Documents/recast.log` on the device
-(`adb shell cat /sdcard/Android/data/local.recast.aoe2/files/Documents/recast.log`).
+(`adb shell cat /sdcard/Android/data/local.recast.aoe2/files/Documents/recast.log`). Android apps
+have no command line, so settings for testing (`RECOMP_FPS=1`, `RECOMP_SHOT_DIR=...` and the like) go
+one per line in `Android/data/<app id>/files/env.txt`, which the app reads at start-up.
+
+The Unreal games build for Android the same way (`recomp/build.sh <game>` first, which generates
+their C++). Their renderer runs on SDL's GPU API with Metal shaders on Apple and Vulkan elsewhere: the
+Metal source is in `recomp/runtime/d3d7.inc` and `touch.inc`, its GLSL twin in `recomp/runtime/shaders/`
+(compiled to SPIR-V by the Android build), and a change to one needs the same change to the other.
+`RECOMP_GPU_DEBUG=1` turns on SDL's GPU checks.
 
 ## Code style
 
