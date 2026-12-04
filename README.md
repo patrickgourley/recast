@@ -10,7 +10,7 @@ their original x86 files.
 | Harry Potter and the Prisoner of Azkaban (PC, 2004) | `hp3` | Runs on Mac, iPhone, iPad and [Android](#android); being tested |
 | Age of Empires (PC, 1997) | `aoe1` | Runs on Mac, iPhone, iPad and [Android](#android); being tested. Needs the [Age of Empires Collector's Edition DVD](#age-of-empires), the release without copy protection |
 | Age of Empires: The Rise of Rome (PC, 1998) | `aoe1ror` | Runs on Mac, iPhone, iPad and [Android](#android); being tested. Same DVD |
-| Age of Empires II: The Age of Kings (PC, 1999) | `aoe2` | Runs on Mac, iPhone and iPad, and [Android](#android). Same DVD |
+| Age of Empires II: The Age of Kings (PC, 1999) | `aoe2` | Runs on Mac, iPhone, iPad and [Android](#android); being tested. Same DVD |
 
 ### Philosopher's / Sorcerer's Stone
 
@@ -57,8 +57,11 @@ their original x86 files.
   <img src="docs/screenshots/aoe2-iphone.jpg" width="97%" alt="Playing on iPhone: tap to select and command, drag with two fingers to scroll">
 </p>
 
-No game files are included: you need your own copy of each PC game. The builds contain your game
-files, so share the code, not the builds.
+No game files are included: you need your own copy of each PC game. The Harry Potter games have
+been built from their English retail discs. The builds contain your game files, so share the code,
+not the builds.
+
+Building needs an Apple Silicon Mac; the apps it makes run on Macs, iPhone and iPad, and Android.
 
 ## Quick start
 
@@ -74,7 +77,9 @@ cd recast
 
 That extracts the game, recompiles it and builds a Mac app and an iPhone/iPad app (one app for
 both), which you install with [Sideloadly](https://sideloadly.io) or AltStore. The first build takes
-about 10 minutes; the disc is only needed the first time.
+about 10 minutes; the disc is only needed the first time. Installed with a free Apple ID, the
+iPhone/iPad app stops opening after 7 days until you install it again; a paid developer account
+makes that a year.
 
 Build any of the games, together or separately, for any platforms (without `--mac`, `--ios` or
 `--android`, every platform whose tools are installed):
@@ -154,8 +159,8 @@ Music:
 
 `recomp/x86recomp.py` translates a game's engine DLLs from x86 to C++, and a small runtime
 (`recomp/runtime/`) stands in for Windows: Win32, Direct3D 7 and 8 on Metal or Vulkan (via SDL3), DirectInput,
-OpenAL and waveOut audio. The original engine code runs unchanged, so the games play exactly like the
-PC releases. The Age of Empires games run on Ensemble's Genie engine, which has its own recompiler
+OpenAL and waveOut audio. The original game logic runs unchanged, so the games should play like the
+PC releases; see [Known issues](#known-issues) for where they don't yet. The Age of Empires games run on Ensemble's Genie engine, which has its own recompiler
 and runtime (`engines/genie/`); recast's starts it when one is picked.
 
 ```
@@ -167,6 +172,14 @@ launcher/           stands in for each game's copy-protected launcher executable
 platform/mac, ios   app packaging
 tools/              research and debugging tools
 ```
+
+## Known issues
+
+- **Prisoner of Azkaban:** the sky around the Whomping Willow renders blue.
+- **Age of Empires games:** the minimap stays black.
+- **Android:** untested on real devices (see [Android](#android)).
+- **Speedruns:** timing, glitches and skips haven't been checked against the PC releases yet. If
+  something behaves differently, please open an issue.
 
 ## Contributing
 
