@@ -453,7 +453,17 @@ static bool GpuInit()
 	static bool failed = false;
 	if (failed) return false;
 	SDL_InitSubSystem(SDL_INIT_VIDEO);
-	Gpu = SDL_CreateGPUDevice(GPU_SHADER_FORMAT, getenv("RECOMP_GPU_DEBUG") != nullptr, nullptr);
+	// SDL requires these Vulkan features by default; the renderer uses none of them, and older phones'
+	// drivers (the Mali-T830's) lack them.
+	SDL_PropertiesID props = SDL_CreateProperties();
+	SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, GPU_SHADER_FORMAT == SDL_GPU_SHADERFORMAT_SPIRV);
+	SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_MSL_BOOLEAN, GPU_SHADER_FORMAT == SDL_GPU_SHADERFORMAT_MSL);
+	SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, getenv("RECOMP_GPU_DEBUG") != nullptr);
+	SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_ANISOTROPY_BOOLEAN, false);
+	SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DEPTH_CLAMPING_BOOLEAN, false);
+	SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN, false);
+	Gpu = SDL_CreateGPUDeviceWithProperties(props);
+	SDL_DestroyProperties(props);
 	if (!Gpu) { failed = true; fprintf(stderr, "recomp: SDL_CreateGPUDevice failed: %s\n", SDL_GetError()); return false; }
 	GpuVS = GpuShader(GpuShaderSource, "vs_main", SPIRV(d3d_vert), SDL_GPU_SHADERSTAGE_VERTEX, 0, 0);
 	GpuFS = GpuShader(GpuShaderSource, "fs_main", SPIRV(d3d_frag), SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 1);

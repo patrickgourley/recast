@@ -100,10 +100,11 @@ Build any of the games, together or separately, for any platforms (without `--ma
 
 ## Android
 
-> **Untested on real hardware.** The Android builds have only been run in Google's Android emulator
-> (an Android 16 tablet image on an Apple Silicon Mac), never on a phone or tablet. They should work
-> on 64-bit ARM devices running Android 8 or later, but expect rough edges, and please open an issue
-> with what you find.
+> **Barely tested on real hardware.** The Android builds have been run in Google's Android emulator
+> and on one phone, a Galaxy A7 (2017) on Android 8, where Chamber of Secrets plays at about
+> 12-15 fps (its 2016-era processor is the limit; newer phones are several times faster). They should
+> work on 64-bit ARM devices running Android 8 or later, but expect rough edges, and please open an
+> issue with what you find.
 
 Every game builds for Android (the Harry Potter games need a device with Vulkan, which is nearly all
 of them since Android 10). The build needs the Android SDK with an NDK, build tools and a platform (with Android Studio, or
@@ -177,7 +178,7 @@ tools/              research and debugging tools
 
 - **Prisoner of Azkaban:** the sky around the Whomping Willow renders blue.
 - **Age of Empires games:** the minimap stays black.
-- **Android:** untested on real devices (see [Android](#android)).
+- **Android:** tested on one real phone so far (see [Android](#android)).
 - **Speedruns:** timing, glitches and skips haven't been checked against the PC releases yet. If
   something behaves differently, please open an issue.
 
