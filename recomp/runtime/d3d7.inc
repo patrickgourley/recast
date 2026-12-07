@@ -228,6 +228,7 @@ static void SnapshotDrawState(DrawCmd& cmd)
 
 static std::map<std::string, int> DrawStats;
 static void ConvertSurface(const struct DSurface& s, std::vector<uint32_t>& out);
+static void GpuSubmitPart();
 static void RecordDraw(uint32_t primType, uint32_t fvf, uint32_t verts, uint32_t nverts, const std::vector<uint32_t>* indices)
 {
 	if (getenv("RECOMP_D3D_TRACE"))
@@ -274,6 +275,7 @@ static void RecordDraw(uint32_t primType, uint32_t fvf, uint32_t verts, uint32_t
 	}
 	if (order.empty()) return;
 
+	GpuSubmitPart();
 	DrawCmd cmd;
 	cmd.first = (uint32_t)FrameVerts.size();
 	cmd.count = (uint32_t)order.size();
@@ -298,6 +300,7 @@ static SDL_GPUShader* GpuFS;
 static SDL_GPUTexture* GpuColor;
 static SDL_GPUTexture* GpuDepth;
 static uint32_t GpuTargetW, GpuTargetH;
+static bool GpuMainContinued;  // part of this frame is already on GpuColor/GpuDepth (GpuSubmitPart)
 static SDL_GPUBuffer* GpuVB;
 static uint32_t GpuVBSize;
 static SDL_GPUTexture* GpuWhite;
@@ -510,6 +513,7 @@ static bool GpuInit()
 static void GpuEnsureTargets(uint32_t w, uint32_t h)
 {
 	if (GpuColor && GpuTargetW == w && GpuTargetH == h) return;
+	GpuMainContinued = false;
 	if (GpuColor) SDL_ReleaseGPUTexture(Gpu, GpuColor);
 	if (GpuDepth) SDL_ReleaseGPUTexture(Gpu, GpuDepth);
 	SDL_GPUTextureCreateInfo ti = {};
@@ -741,6 +745,8 @@ static void GpuRunCommands(SDL_GPUCommandBuffer* cb, SDL_GPUTexture* color, SDL_
 {
 	size_t i = 0;
 	bool firstPass = true;
+	// Render targets share depth buffers by size, so only the main target keeps its depth between parts.
+	bool continued = GpuMainContinued && color == GpuColor;
 	while (i < cmds.size() || firstPass)
 	{
 		SDL_GPUColorTargetInfo ct = {};
@@ -748,7 +754,7 @@ static void GpuRunCommands(SDL_GPUCommandBuffer* cb, SDL_GPUTexture* color, SDL_
 		SDL_GPUDepthStencilTargetInfo dt = {};
 		dt.texture = depth; dt.load_op = SDL_GPU_LOADOP_LOAD; dt.store_op = SDL_GPU_STOREOP_STORE;
 		dt.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE; dt.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
-		if (firstPass) { dt.load_op = SDL_GPU_LOADOP_CLEAR; dt.clear_depth = 1.0f; }
+		if (firstPass && !continued) { dt.load_op = SDL_GPU_LOADOP_CLEAR; dt.clear_depth = 1.0f; }
 		while (i < cmds.size() && cmds[i].isClear)
 		{
 			const DrawCmd& c = cmds[i++];
@@ -814,29 +820,9 @@ static void GpuRunTargetPasses(SDL_GPUCommandBuffer* cb)
 	}
 }
 
-static void GpuPresentFrame()
+// Uploads what the recorded draws need and replays them onto their targets.
+static void GpuRecordFrame(SDL_GPUCommandBuffer* cb, std::vector<SDL_GPUTransferBuffer*>& temps, uint32_t w, uint32_t h)
 {
-	HostPumpEvents();
-	if (!GpuInit()) { FrameVerts.clear(); FrameCmds.clear(); TargetPasses.clear(); return; }
-	DSurface* target = Surfaces.count(RenderTarget) ? &Surfaces[RenderTarget] : nullptr;
-	uint32_t w = target ? target->w : 640, h = target ? target->h : 480;
-	GpuEnsureTargets(w, h);
-	if (!HostHeadless)
-	{
-		HostInitWindow((int)w, (int)h);
-		if (!GpuWindowClaimed && HostWindow)
-		{
-			GpuWindowClaimed = SDL_ClaimWindowForGPUDevice(Gpu, HostWindow);
-			if (!GpuWindowClaimed) fprintf(stderr, "recomp: cannot draw to the window: %s\n", SDL_GetError());
-			// One frame in flight: input shows up on screen a frame sooner.
-			if (GpuWindowClaimed) SDL_SetGPUAllowedFramesInFlight(Gpu, 1);
-			if (GpuWindowClaimed) GpuSwapFormat = SDL_GetGPUSwapchainTextureFormat(Gpu, HostWindow);
-			HostActivate();
-		}
-	}
-
-	SDL_GPUCommandBuffer* cb = SDL_AcquireGPUCommandBuffer(Gpu);
-	std::vector<SDL_GPUTransferBuffer*> temps;
 	SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cb);
 	auto upload = [&](const std::vector<DrawCmd>& cmds) {
 		for (auto& cmd : cmds)
@@ -867,7 +853,59 @@ static void GpuPresentFrame()
 
 	GpuRunTargetPasses(cb);
 	GpuRunCommands(cb, GpuColor, GpuDepth, w, h, FrameCmds);
+}
 
+// UE2 draws every mesh and texture in a level once as it starts (precaching), all in one frame:
+// recorded whole, that frame needs hundreds of MB at once, more than a 3 GB phone can spare. Past a
+// limit the recorded draws go to the GPU now, and recording carries on onto the same main target once
+// the GPU has finished with them (so their upload buffers are freed before the next part).
+static void GpuSubmitPart()
+{
+	size_t draws = FrameCmds.size();
+	for (const TargetPass& pass : TargetPasses) draws += pass.cmds.size();
+	if ((FrameVerts.size() * sizeof(HostVertex) < (32u << 20) && draws < 8192) || !GpuInit()) return;
+	// The main target keeps its size: the render target set now may be a texture.
+	if (!GpuColor)
+	{
+		DSurface* target = Surfaces.count(RenderTarget) ? &Surfaces[RenderTarget] : nullptr;
+		GpuEnsureTargets(target ? target->w : 640, target ? target->h : 480);
+	}
+	SDL_GPUCommandBuffer* cb = SDL_AcquireGPUCommandBuffer(Gpu);
+	std::vector<SDL_GPUTransferBuffer*> temps;
+	GpuRecordFrame(cb, temps, GpuTargetW, GpuTargetH);
+	SDL_SubmitGPUCommandBuffer(cb);
+	for (auto* tb : temps) SDL_ReleaseGPUTransferBuffer(Gpu, tb);
+	SDL_WaitForGPUIdle(Gpu);
+	GpuMainContinued = true;
+	FrameVerts.clear();
+	FrameCmds.clear();
+	TargetPasses.clear();
+}
+
+static void GpuPresentFrame()
+{
+	HostPumpEvents();
+	if (!GpuInit()) { FrameVerts.clear(); FrameCmds.clear(); TargetPasses.clear(); return; }
+	DSurface* target = Surfaces.count(RenderTarget) ? &Surfaces[RenderTarget] : nullptr;
+	uint32_t w = target ? target->w : 640, h = target ? target->h : 480;
+	GpuEnsureTargets(w, h);
+	if (!HostHeadless)
+	{
+		HostInitWindow((int)w, (int)h);
+		if (!GpuWindowClaimed && HostWindow)
+		{
+			GpuWindowClaimed = SDL_ClaimWindowForGPUDevice(Gpu, HostWindow);
+			if (!GpuWindowClaimed) fprintf(stderr, "recomp: cannot draw to the window: %s\n", SDL_GetError());
+			// One frame in flight: input shows up on screen a frame sooner.
+			if (GpuWindowClaimed) SDL_SetGPUAllowedFramesInFlight(Gpu, 1);
+			if (GpuWindowClaimed) GpuSwapFormat = SDL_GetGPUSwapchainTextureFormat(Gpu, HostWindow);
+			HostActivate();
+		}
+	}
+
+	SDL_GPUCommandBuffer* cb = SDL_AcquireGPUCommandBuffer(Gpu);
+	std::vector<SDL_GPUTransferBuffer*> temps;
+	GpuRecordFrame(cb, temps, w, h);
 	if (GpuWindowClaimed)
 	{
 		SDL_GPUTexture* swap = nullptr; Uint32 sw = 0, sh = 0;
@@ -916,6 +954,7 @@ static void GpuPresentFrame()
 	FrameVerts.clear();
 	FrameCmds.clear();
 	TargetPasses.clear();
+	GpuMainContinued = false;
 	GuiFrameCount++;
 	HostScriptedInput();
 	if (getenv("RECOMP_FPS") && GuiFrameCount % 300 == 0)

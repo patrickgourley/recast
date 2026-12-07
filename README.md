@@ -101,10 +101,8 @@ Build any of the games, together or separately, for any platforms (without `--ma
 ## Android
 
 > **Barely tested on real hardware.** The Android builds have been run in Google's Android emulator
-> and on one phone, a Galaxy A7 (2017) on Android 8, where Chamber of Secrets plays at about
-> 12-15 fps (its 2016-era processor is the limit; newer phones are several times faster). They should
-> work on 64-bit ARM devices running Android 8 or later, but expect rough edges, and please open an
-> issue with what you find.
+> and briefly on a real phone. They should work on 64-bit ARM devices running Android 8 or later,
+> but expect rough edges, and please open an issue with what you find.
 
 Every game builds for Android (the Harry Potter games need a device with Vulkan, which is nearly all
 of them since Android 10). The build needs the Android SDK with an NDK, build tools and a platform (with Android Studio, or
@@ -117,6 +115,19 @@ folder to the device: over USB, `platform/android/push_game.sh <game>`; or by ha
 to `Android/data/local.recast.app/files/Games/<game>/Game` on the device's storage (with a game's own
 app, its app id in place of `local.recast.app`). The app shows only the games it finds there, and
 says where to put them if there are none. APKs are signed with a local debug key.
+
+### Performance
+
+Each game runs its logic on one processor core, as on the PC, so a phone's single-core speed matters
+far more than its core count or graphics. As a rough guide:
+
+| Device | Expect |
+| --- | --- |
+| Older or budget phones (around 2017 and earlier, or processors with only small Cortex-A53/A55 cores) | Runs, but choppily: around 12-15 fps |
+| Mid-range phones from about 2020 on | Playable |
+| Flagships from about 2019 on, and recent mid-range or better phones | Smooth |
+
+Prisoner of Azkaban is the most demanding of the three. Have at least 3 GB of RAM.
 
 ## Controls on iPhone, iPad and Android
 

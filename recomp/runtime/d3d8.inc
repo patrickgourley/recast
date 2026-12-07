@@ -519,6 +519,7 @@ static void D8RecordDraw(uint32_t type, uint32_t n, const std::function<uint32_t
 		}
 		if (skip && key.find(skip) != std::string::npos) return;
 	}
+	GpuSubmitPart();
 	DrawCmd cmd;
 	cmd.first = (uint32_t)FrameVerts.size();
 	cmd.count = (uint32_t)order.size();
@@ -576,6 +577,7 @@ static void D8DrawBackBufferPixels()
 	TSS[0][1] = TSS[0][4] = 2; TSS[0][2] = TSS[0][5] = 2;  // select the texture's colour and alpha
 	TSS[1][1] = TSS[1][4] = 1;  // stage 1 off
 	TSS[0][13] = TSS[0][14] = 3; TSS[0][16] = TSS[0][17] = 1; TSS[0][18] = 0;  // clamped, point-sampled
+	GpuSubmitPart();
 	DrawCmd cmd;
 	cmd.first = (uint32_t)FrameVerts.size();
 	cmd.count = 6;
