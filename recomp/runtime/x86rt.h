@@ -113,9 +113,9 @@ static inline void MUL1_32(CPU* c, uint32_t b) { uint64_t w = (uint64_t)c->r[0].
 static inline void MUL1_16(CPU* c, uint32_t b) { uint32_t w = (uint32_t)c->r[0].x * (uint16_t)b; c->r[0].x = (uint16_t)w; c->r[2].x = (uint16_t)(w >> 16); c->cf = c->of = (w >> 16) != 0; }
 static inline void MUL1_8(CPU* c, uint32_t b) { uint32_t w = (uint32_t)c->r[0].b.l * (uint8_t)b; c->r[0].x = (uint16_t)w; c->cf = c->of = (w >> 8) != 0; }
 static inline void DIV1_32(CPU* c, uint32_t b) { uint64_t n = ((uint64_t)c->r[2].e << 32) | c->r[0].e; if (!b) { x86_trap(c, 0xD1D1D1D1u); return; } c->r[0].e = (uint32_t)(n / b); c->r[2].e = (uint32_t)(n % b); }
-static inline void IDIV1_32(CPU* c, uint32_t b) { int64_t n = (int64_t)(((uint64_t)c->r[2].e << 32) | c->r[0].e); if (!b) { x86_trap(c, 0xD1D1D1D1u); return; } c->r[0].e = (uint32_t)(int32_t)(n / (int32_t)b); c->r[2].e = (uint32_t)(int32_t)(n % (int32_t)b); }
+static inline void IDIV1_32(CPU* c, uint32_t b) { int64_t n = (int64_t)(((uint64_t)c->r[2].e << 32) | c->r[0].e); if (!b || (n == INT64_MIN && (int32_t)b == -1)) { x86_trap(c, 0xD1D1D1D1u); return; } c->r[0].e = (uint32_t)(int32_t)(n / (int32_t)b); c->r[2].e = (uint32_t)(int32_t)(n % (int32_t)b); }
 static inline void DIV1_16(CPU* c, uint32_t b) { uint32_t n = ((uint32_t)c->r[2].x << 16) | c->r[0].x; b &= 0xFFFF; if (!b) { x86_trap(c, 0xD1D1D1D1u); return; } c->r[0].x = (uint16_t)(n / b); c->r[2].x = (uint16_t)(n % b); }
-static inline void IDIV1_16(CPU* c, uint32_t b) { int32_t n = (int32_t)(((uint32_t)c->r[2].x << 16) | c->r[0].x); int16_t d = (int16_t)b; if (!d) { x86_trap(c, 0xD1D1D1D1u); return; } c->r[0].x = (uint16_t)(n / d); c->r[2].x = (uint16_t)(n % d); }
+static inline void IDIV1_16(CPU* c, uint32_t b) { int32_t n = (int32_t)(((uint32_t)c->r[2].x << 16) | c->r[0].x); int16_t d = (int16_t)b; if (!d || (n == INT32_MIN && d == -1)) { x86_trap(c, 0xD1D1D1D1u); return; } c->r[0].x = (uint16_t)(n / d); c->r[2].x = (uint16_t)(n % d); }
 static inline void DIV1_8(CPU* c, uint32_t b) { uint32_t n = c->r[0].x; b &= 0xFF; if (!b) { x86_trap(c, 0xD1D1D1D1u); return; } c->r[0].b.l = (uint8_t)(n / b); c->r[0].b.h = (uint8_t)(n % b); }
 static inline void IDIV1_8(CPU* c, uint32_t b) { int16_t n = (int16_t)c->r[0].x; int8_t d = (int8_t)b; if (!d) { x86_trap(c, 0xD1D1D1D1u); return; } c->r[0].b.l = (uint8_t)(n / d); c->r[0].b.h = (uint8_t)(n % d); }
 

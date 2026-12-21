@@ -64,7 +64,7 @@ LIST="$OUTDIR/ios/game_list.cpp"
   printf ' };\nconst unsigned RecompGameCount = sizeof(RecompGames) / sizeof(RecompGames[0]);\n}\n'
 } > "$LIST"
 $CXX -O2 -w -I"$RT" -c "$LIST" -o "$OBJ/game_list.o"
-$CXX -O1 -g -w -I"$RT" -I"$DEPS/include" -c "$RT/runtime.cpp" -o "$OBJ/runtime.o"
+$CXX -O2 -g -w -I"$RT" -I"$DEPS/include" -c "$RT/runtime.cpp" -o "$OBJ/runtime.o"
 $CXX -O1 -g -fobjc-arc -x objective-c++ -c "$RT/ios_pencil.mm" -o "$OBJ/ios_pencil.o"
 
 rm -rf "$APP"; mkdir -p "$APP/Games"

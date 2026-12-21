@@ -260,6 +260,7 @@ static uint32_t D8PackColor(const float c[4])
 struct D8DrawSetup
 {
 	const std::vector<D8Element>* elements;
+	uint32_t streamBits[16];  // where each stream the elements read is, looked up once per draw
 	float world[16], view[16], wv[16], wvp[16];
 	bool lighting, fog;
 	float vpScale[2], vpOffset[2];
@@ -268,6 +269,11 @@ struct D8DrawSetup
 static void D8SetupDraw(D8DrawSetup& d, const std::vector<D8Element>& elements)
 {
 	d.elements = &elements;
+	for (const D8Element& el : elements)
+	{
+		uint32_t stream = el.stream & 15;
+		d.streamBits[stream] = D8Streams[stream] ? D8Buffers[D8Streams[stream]].bits : 0;
+	}
 	memcpy(d.world, Transforms[0], sizeof d.world);
 	memcpy(d.view, Transforms[1], sizeof d.view);
 	MatMul(Transforms[0], Transforms[1], d.wv);
@@ -330,7 +336,7 @@ static HostVertex D8ConvertVertex(const D8DrawSetup& d, uint32_t index)
 	for (const D8Element& el : *d.elements)
 	{
 		uint32_t stream = el.stream & 15;
-		uint32_t p = D8Streams[stream] ? D8Buffers[D8Streams[stream]].bits + index * D8Strides[stream] + el.offset : 0;
+		uint32_t p = D8Streams[stream] ? d.streamBits[stream] + index * D8Strides[stream] + el.offset : 0;
 		if (!p) continue;
 		float val[4];
 		D8ReadElement(el, p, val);
@@ -448,6 +454,39 @@ static const std::vector<D8Element>& D8CurrentElements()
 	return fvfElements;
 }
 
+// Appends the draw's vertices to FrameVerts, converting each distinct one once: indexed meshes share
+// most vertices between triangles. Indices usually span a small range, so a table indexed by
+// vertex number finds the repeats; a draw with widely spread indices uses a hash map instead.
+static void D8ConvertVertices(const D8DrawSetup& setup, const std::vector<uint32_t>& order, const std::function<uint32_t(uint32_t)>& index)
+{
+	static std::vector<uint32_t> vertexNumbers, slots;
+	vertexNumbers.resize(order.size());
+	uint32_t lo = ~0u, hi = 0;
+	for (size_t k = 0; k < order.size(); k++)
+	{
+		uint32_t vi = vertexNumbers[k] = index(order[k]);
+		lo = std::min(lo, vi); hi = std::max(hi, vi);
+	}
+	if (hi - lo < 4 * order.size() + 64)
+	{
+		slots.assign(hi - lo + 1, 0);  // 1 + where in FrameVerts the vertex went, or 0
+		for (uint32_t vi : vertexNumbers)
+		{
+			uint32_t& slot = slots[vi - lo];
+			if (slot) { HostVertex repeat = FrameVerts[slot - 1]; FrameVerts.push_back(repeat); }
+			else { FrameVerts.push_back(D8ConvertVertex(setup, vi)); slot = (uint32_t)FrameVerts.size(); }
+		}
+		return;
+	}
+	std::unordered_map<uint32_t, uint32_t> converted;
+	for (uint32_t vi : vertexNumbers)
+	{
+		auto [it, added] = converted.emplace(vi, (uint32_t)FrameVerts.size());
+		if (added) FrameVerts.push_back(D8ConvertVertex(setup, vi));
+		else { HostVertex repeat = FrameVerts[it->second]; FrameVerts.push_back(repeat); }
+	}
+}
+
 static uint32_t D8VertexCount(uint32_t type, uint32_t prims)
 {
 	switch (type) { case 4: return prims * 3; case 5: case 6: return prims + 2; case 2: return prims * 2; case 3: return prims + 1; default: return prims; }
@@ -457,7 +496,8 @@ static uint32_t D8VertexCount(uint32_t type, uint32_t prims)
 static void D8RecordDraw(uint32_t type, uint32_t n, const std::function<uint32_t(uint32_t)>& index)
 {
 	if (!n) return;
-	std::vector<uint32_t> order;
+	static std::vector<uint32_t> order;
+	order.clear();
 	switch (type)
 	{
 	case 4: for (uint32_t i = 0; i + 2 < n; i += 3) { order.push_back(i); order.push_back(i + 1); order.push_back(i + 2); } break;
@@ -523,14 +563,7 @@ static void D8RecordDraw(uint32_t type, uint32_t n, const std::function<uint32_t
 	DrawCmd cmd;
 	cmd.first = (uint32_t)FrameVerts.size();
 	cmd.count = (uint32_t)order.size();
-	std::unordered_map<uint32_t, HostVertex> converted;
-	for (uint32_t i : order)
-	{
-		uint32_t vi = index(i);
-		auto it = converted.find(vi);
-		if (it == converted.end()) it = converted.emplace(vi, D8ConvertVertex(setup, vi)).first;
-		FrameVerts.push_back(it->second);
-	}
+	D8ConvertVertices(setup, order, index);
 	SnapshotDrawState(cmd);
 	D8Commands().push_back(cmd);
 	// RECOMP_D3D_DRAWLIST=<frame>: every draw of that frame with its screen bounds, to find the draw

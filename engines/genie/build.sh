@@ -25,7 +25,7 @@ case "$KIND" in
   android)
     . "$ROOT/platform/android/ndk.sh"
     OBJ="${3:?object folder}"; CC="$NDK_CC"
-    SDL_CFLAGS="-I$ROOT/build/deps/android/include -I$ROOT/build/deps/stb"; PLATFORM_SRCS="$ENG/runtime/android/*" ;;
+    SDL_CFLAGS="-I$ROOT/build/deps/android$ABI_SUFFIX/include -I$ROOT/build/deps/stb"; PLATFORM_SRCS="$ENG/runtime/android/*" ;;
   *) echo "usage: $0 <game> <mac | iphoneos | iphonesimulator | android> [object folder]" >&2; exit 2 ;;
 esac
 EXE="$GAME_DATA/$GAME_EXE"
@@ -105,7 +105,7 @@ if [ "$KIND" = mac ]; then
   printf '#include "game.h"\nextern "C" {\nextern const GameInfo game_%s;\nconst GameInfo* const RecompGames[] = { &game_%s };\nconst unsigned RecompGameCount = 1;\n}\n' \
     "$GAME_ID" "$GAME_ID" > "$OUT/game_list.cpp"
   clang++ -std=c++17 -O2 -w -I"$ROOT/recomp/runtime" -c "$OUT/game_list.cpp" -o "$OBJ/game_list.o"
-  clang++ -std=c++17 -O1 -g -I"$ROOT/recomp/runtime" -I/opt/homebrew/include -I"$ROOT/third_party/SurrealEngine/Thirdparty/openal-soft/include" \
+  clang++ -std=c++17 -O2 -g -I"$ROOT/recomp/runtime" -I/opt/homebrew/include -I"$ROOT/third_party/SurrealEngine/Thirdparty/openal-soft/include" \
     -c "$ROOT/recomp/runtime/runtime.cpp" -o "$OBJ/runtime.o"
   clang++ -o "$OUT/$GAME_ID" "$OBJ/genie.o" "$OBJ/game_info.o" "$OBJ/game_list.o" "$OBJ/runtime.o" -L/opt/homebrew/lib -lSDL3 -lvorbisfile -lvorbis -logg \
     "$OPENAL_MAC/libopenal.dylib" -Wl,-rpath,"$OPENAL_MAC" -Wl,-stack_size,0x20000000 -lz \

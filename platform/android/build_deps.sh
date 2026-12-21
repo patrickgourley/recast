@@ -3,12 +3,13 @@
 # SDL's Java launcher loads by name), and static OpenAL Soft, libogg and libvorbis; plus stb_truetype and
 # the Liberation fonts for the Age of Empires games' text (metric-compatible with Arial, Times New Roman
 # and Courier New, which Windows drew it with). Usage: platform/android/build_deps.sh
+# With RECAST_ANDROID_ABI=x86_64 (platform/android/ndk.sh), into build/deps/android-x86_64.
 set -e
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 . "$ROOT/platform/android/ndk.sh"
 SRC="$ROOT/build/deps/src"
-PREFIX="$ROOT/build/deps/android"
-B="$ROOT/build/deps/android-build"
+PREFIX="$ROOT/build/deps/android$ABI_SUFFIX"
+B="$ROOT/build/deps/android-build$ABI_SUFFIX"
 SDL_VERSION=3.4.20 OGG_VERSION=1.3.5 VORBIS_VERSION=1.3.7 FONTS_VERSION=2.1.5
 mkdir -p "$SRC" "$PREFIX/lib" "$PREFIX/fonts" "$ROOT/build/deps/stb"
 fetch() {

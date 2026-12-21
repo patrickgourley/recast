@@ -251,17 +251,17 @@ static uint64_t GuestNanos()
 		if (GuiFrameCount != 0) now = std::min(now, frameStart + stepNs - 1);
 		return now;
 	}
-#ifdef __ANDROID__
-	// Some phones' firmware leaves the timer's frequency register (cntfrq_el0) at 0, as on the Exynos
-	// 7880 in the Galaxy A7 (2017); the kernel knows the real rate.
-	struct timespec ts;
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
-#else
+#if defined(__aarch64__) && !defined(__ANDROID__)
 	static const double scale = [] { uint64_t f; asm volatile("mrs %0, cntfrq_el0" : "=r"(f)); return 1e9 / (double)f; }();
 	uint64_t ticks;
 	asm volatile("mrs %0, cntvct_el0" : "=r"(ticks));
 	return (uint64_t)((double)ticks * scale);
+#else
+	// Not only for x86 hosts: some phones' firmware leaves ARM's timer frequency register (cntfrq_el0)
+	// at 0, as on the Exynos 7880 in the Galaxy A7 (2017); the kernel knows the real rate.
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 #endif
 }
 
@@ -1422,6 +1422,8 @@ static int GuestMain(int argc, char** argv)
 
 	std::string cmd = std::string("Z:\\") + GAME_EXE;
 	for (int i = 1; i < argc; i++) { cmd += " "; cmd += argv[i]; }
+	// Extra arguments, e.g. a map to start in, for Android, which has no command line (env.txt).
+	if (const char* extra = getenv("RECOMP_ARGS"); extra && *extra) { cmd += " "; cmd += extra; }
 	CommandLineW = Heap.Alloc((uint32_t)cmd.size() * 2 + 2); PutW(CommandLineW, Widen(cmd));
 	CommandLineA = Heap.Alloc((uint32_t)cmd.size() + 1); PutA(CommandLineA, cmd);
 

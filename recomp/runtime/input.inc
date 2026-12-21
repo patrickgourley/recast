@@ -22,8 +22,10 @@ static void HoldKey(int vk, bool hold, bool& held)
 	if (hold == held) return;
 	held = hold;
 	if (hold) { if (VirtualHolds[vk]++ == 0 && !GuiKeyDown[vk]) PostKey(vk, true); }
-	else if (VirtualHolds[vk] && --VirtualHolds[vk] == 0) PostKey(vk, false);
+	else if (VirtualHolds[vk] && --VirtualHolds[vk] == 0 && !KeyboardHeld[vk]) PostKey(vk, false);
 }
+
+static bool VirtuallyHeld(int vk) { return VirtualHolds[vk] != 0; }
 
 // Mouse movement in screen pixels; WinDrv turns it into camera or cursor motion.
 static void MoveMouse(float dx, float dy)

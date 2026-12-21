@@ -38,6 +38,21 @@ static void HostInitWindow(int w, int h)
 }
 
 static bool HostMouseGrabbed;
+static bool KeyboardHeld[256];  // keys down on the keyboard itself, as opposed to the touch controls
+
+// Outside iOS, a keyboard and mouse work alongside the touch controls instead of hiding them: PC
+// Android emulators (BlueStacks) pass the PC's own through, and players mix WASD with the on-screen
+// buttons. The mouse acts as a finger there (TouchMouseEvent), so it's never captured. On a Mac this
+// applies with RECOMP_TOUCH_UI, for trying the touch controls with a mouse.
+static bool TouchUiEnabled();
+static bool KeyboardMouseWithTouchUi()
+{
+#if TARGET_OS_IOS
+	return false;
+#else
+	return TouchUiEnabled();
+#endif
+}
 static void HostGrabMouse(bool grab)
 {
 	if (!HostWindow || grab == HostMouseGrabbed) return;
@@ -117,6 +132,9 @@ static void InputFrame();
 static void TouchEvent(const SDL_Event& e);
 static void ScriptedSqueeze(int kind, float nx, float ny);
 static void TouchUiHide();
+static void TouchMouseEvent(const SDL_Event& e);
+static void TouchMouseCancel();
+static bool VirtuallyHeld(int vk);
 
 static void HostPumpEvents()
 {
@@ -162,8 +180,10 @@ static void HostPumpEvents()
 			if (e.key.mod & SDL_KMOD_GUI) break;
 			int vk = VirtualKey(e.key);
 			if (!vk) break;
-			TouchUiHide();
+			if (!KeyboardMouseWithTouchUi()) TouchUiHide();
 			bool down = e.type == SDL_EVENT_KEY_DOWN;
+			KeyboardHeld[vk] = down;
+			if (!down && VirtuallyHeld(vk)) break;  // the stick or a button still holds it
 			bool wasDown = GuiKeyDown[vk] != 0;
 			GuiKeyDown[vk] = down;
 			uint32_t scan = (uint32_t)e.key.scancode & 0xFF;
@@ -182,11 +202,13 @@ static void HostPumpEvents()
 		}
 		case SDL_EVENT_WINDOW_FOCUS_LOST:
 			HostGrabMouse(false);
+			if (KeyboardMouseWithTouchUi()) TouchMouseCancel();
 			break;
 		case SDL_EVENT_WINDOW_FOCUS_GAINED:
-			if (GuiGameFullscreen) HostGrabMouse(true);
+			if (GuiGameFullscreen && !KeyboardMouseWithTouchUi()) HostGrabMouse(true);
 			break;
 		case SDL_EVENT_MOUSE_MOTION:
+			if (KeyboardMouseWithTouchUi()) { TouchMouseEvent(e); break; }
 			if (!HostMouseGrabbed) break;
 			GuiCursorX += (int32_t)e.motion.xrel;
 			GuiCursorY += (int32_t)e.motion.yrel;
@@ -197,8 +219,9 @@ static void HostPumpEvents()
 		case SDL_EVENT_MOUSE_BUTTON_DOWN:
 		case SDL_EVENT_MOUSE_BUTTON_UP:
 		{
+			if (KeyboardMouseWithTouchUi() && e.button.button == SDL_BUTTON_LEFT) { TouchMouseEvent(e); break; }
 			bool down = e.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
-			if (!HostMouseGrabbed) { if (down) HostGrabMouse(true); break; }
+			if (!HostMouseGrabbed && !KeyboardMouseWithTouchUi()) { if (down) HostGrabMouse(true); break; }
 			int vk = 0; uint32_t msg = 0;
 			if (e.button.button == SDL_BUTTON_LEFT) { vk = 1; msg = down ? 0x201 : 0x202; }
 			else if (e.button.button == SDL_BUTTON_RIGHT) { vk = 2; msg = down ? 0x204 : 0x205; }

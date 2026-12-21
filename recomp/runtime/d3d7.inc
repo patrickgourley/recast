@@ -859,6 +859,10 @@ static void GpuRecordFrame(SDL_GPUCommandBuffer* cb, std::vector<SDL_GPUTransfer
 // recorded whole, that frame needs hundreds of MB at once, more than a 3 GB phone can spare. Past a
 // limit the recorded draws go to the GPU now, and recording carries on onto the same main target once
 // the GPU has finished with them (so their upload buffers are freed before the next part).
+// Where each frame's time goes (RECOMP_FPS): recording the GPU commands, submitting them, and waiting
+// for the display; the rest is the game itself.
+static uint64_t FrameRecordNs, FrameSubmitNs, FrameWaitNs, FrameDraws;
+
 static void GpuSubmitPart()
 {
 	size_t draws = FrameCmds.size();
@@ -870,12 +874,17 @@ static void GpuSubmitPart()
 		DSurface* target = Surfaces.count(RenderTarget) ? &Surfaces[RenderTarget] : nullptr;
 		GpuEnsureTargets(target ? target->w : 640, target ? target->h : 480);
 	}
+	uint64_t t0 = SDL_GetTicksNS();
+	FrameDraws += draws;
 	SDL_GPUCommandBuffer* cb = SDL_AcquireGPUCommandBuffer(Gpu);
 	std::vector<SDL_GPUTransferBuffer*> temps;
 	GpuRecordFrame(cb, temps, GpuTargetW, GpuTargetH);
+	uint64_t t1 = SDL_GetTicksNS();
+	FrameRecordNs += t1 - t0;
 	SDL_SubmitGPUCommandBuffer(cb);
 	for (auto* tb : temps) SDL_ReleaseGPUTransferBuffer(Gpu, tb);
 	SDL_WaitForGPUIdle(Gpu);
+	FrameSubmitNs += SDL_GetTicksNS() - t1;
 	GpuMainContinued = true;
 	FrameVerts.clear();
 	FrameCmds.clear();
@@ -903,15 +912,21 @@ static void GpuPresentFrame()
 		}
 	}
 
+	uint64_t t0 = SDL_GetTicksNS();
+	FrameDraws += FrameCmds.size();
+	for (const TargetPass& pass : TargetPasses) FrameDraws += pass.cmds.size();
 	SDL_GPUCommandBuffer* cb = SDL_AcquireGPUCommandBuffer(Gpu);
 	std::vector<SDL_GPUTransferBuffer*> temps;
 	GpuRecordFrame(cb, temps, w, h);
+	uint64_t t1 = SDL_GetTicksNS();
+	FrameRecordNs += t1 - t0;
 	if (GpuWindowClaimed)
 	{
 		SDL_GPUTexture* swap = nullptr; Uint32 sw = 0, sh = 0;
 		// Waiting for the display is host-only work: let the streaming thread run meanwhile.
 		GuestGil.unlock();
 		bool acquired = SDL_WaitAndAcquireGPUSwapchainTexture(cb, HostWindow, &swap, &sw, &sh);
+		FrameWaitNs += SDL_GetTicksNS() - t1;
 		GuestGil.lock();
 		static int acquireFailures;
 		if (!acquired && acquireFailures++ < 3) fprintf(stderr, "recomp: no swapchain image: %s\n", SDL_GetError());
@@ -949,8 +964,10 @@ static void GpuPresentFrame()
 			SDL_EndGPURenderPass(rp);
 		}
 	}
+	uint64_t t2 = SDL_GetTicksNS();
 	if (!GpuSaveShot(cb)) SDL_SubmitGPUCommandBuffer(cb);
 	for (auto* tb : temps) SDL_ReleaseGPUTransferBuffer(Gpu, tb);
+	FrameSubmitNs += SDL_GetTicksNS() - t2;
 	FrameVerts.clear();
 	FrameCmds.clear();
 	TargetPasses.clear();
@@ -962,8 +979,14 @@ static void GpuPresentFrame()
 		static double last = 0;
 		struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
 		double now = ts.tv_sec + ts.tv_nsec * 1e-9;
-		if (last) fprintf(stderr, "recomp: %.1f fps (%ux%u, D3D)\n", 300.0 / (now - last), w, h);
+		if (last)
+		{
+			double frameMs = (now - last) * 1000.0 / 300.0, record = FrameRecordNs / 300e6, submit = FrameSubmitNs / 300e6, wait = FrameWaitNs / 300e6;
+			fprintf(stderr, "recomp: %.1f fps (%ux%u, D3D); per frame %.1f ms: game %.1f, recording %.1f (%llu draws), submit %.1f, waiting for display %.1f\n",
+				1000.0 / frameMs, w, h, frameMs, frameMs - record - submit - wait, record, (unsigned long long)(FrameDraws / 300), submit, wait);
+		}
 		last = now;
+		FrameRecordNs = FrameSubmitNs = FrameWaitNs = FrameDraws = 0;
 	}
 }
 

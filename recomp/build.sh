@@ -95,7 +95,7 @@ clang++ -std=c++17 $CFLAGS -c "$table" -o "$OUT/obj/game_info.o"
 # One object per line, for apps that combine several games (platform/mac/make_app.sh).
 echo "$OUT/obj/game_info.o" >> "$OBJS"
 clang++ -std=c++17 $CFLAGS -c "$list" -o "$OUT/obj/game_list.o"
-clang++ -std=c++17 -O1 -g -I"$RT" -I"$OUT" -I/opt/homebrew/include -I"$ROOT/third_party/SurrealEngine/Thirdparty/openal-soft/include" \
+clang++ -std=c++17 -O2 -g -I"$RT" -I"$OUT" -I/opt/homebrew/include -I"$ROOT/third_party/SurrealEngine/Thirdparty/openal-soft/include" \
   -c "$RT/runtime.cpp" -o "$OUT/obj/runtime.o"
 set --
 while IFS= read -r o; do set -- "$@" "$o"; done < "$OBJS"

@@ -44,7 +44,7 @@ else
     printf ' };\nconst unsigned RecompGameCount = sizeof(RecompGames) / sizeof(RecompGames[0]);\n}\n'
   } > "$OBJ/game_list.cpp"
   clang++ -std=c++17 -O2 -w -I"$RT" -c "$OBJ/game_list.cpp" -o "$OBJ/game_list.o"
-  clang++ -std=c++17 -O1 -g -I"$RT" -I/opt/homebrew/include -I"$ROOT/third_party/SurrealEngine/Thirdparty/openal-soft/include" \
+  clang++ -std=c++17 -O2 -g -I"$RT" -I/opt/homebrew/include -I"$ROOT/third_party/SurrealEngine/Thirdparty/openal-soft/include" \
     -c "$RT/runtime.cpp" -o "$OBJ/runtime.o"
   clang++ -o "$C/MacOS/$NAME-native" "$@" "$OBJ/game_list.o" "$OBJ/runtime.o" -L/opt/homebrew/lib -lSDL3 -lvorbisfile -lvorbis -logg \
     "$OPENAL_MAC/libopenal.dylib" -Wl,-rpath,"$OPENAL_MAC" -Wl,-stack_size,0x20000000 -lz \

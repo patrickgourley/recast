@@ -1,9 +1,11 @@
 #!/bin/sh
 # Builds the Android app for one game, or the combined app for several (which starts with a game
-# picker), for 64-bit ARM phones and tablets. The games' files aren't in the app (they'd make it
-# gigabytes); copy each one to the device with platform/android/push_game.sh.
+# picker), for 64-bit ARM phones and tablets, or with RECAST_ANDROID_ABI=x86_64 for Android emulators
+# on Windows PCs. The games' files aren't in the app (they'd make it gigabytes); copy each one to the
+# device with platform/android/push_game.sh.
 # Usage: platform/android/build_android.sh <game>[,<game>...]
 #   one game:  build/<game>/<game>.apk      several: build/recast/recast.apk
+#   (x86_64: <game>-x86_64.apk, recast-x86_64.apk)
 # The Unreal games need recomp/build.sh <game> run first (it generates their C++). APKs are signed
 # with a local debug key (build/android/debug.keystore).
 set -e
@@ -19,13 +21,13 @@ else
   NAME=recast; SHOWN=Recast; PACKAGE=local.recast.app; OUTDIR="$ROOT/build/recast"
 fi
 PY="$ROOT/build/recomp-venv/bin/python"
-DEPS="$ROOT/build/deps/android"
+DEPS="$ROOT/build/deps/android$ABI_SUFFIX"
 [ -f "$DEPS/lib/libSDL3.so" ] || "$ROOT/platform/android/build_deps.sh"
 RT="$ROOT/recomp/runtime"
-WORK="$OUTDIR/android"
+WORK="$OUTDIR/android$ABI_SUFFIX"
 OBJ="$WORK/obj"
 rm -rf "$WORK/apk"
-mkdir -p "$OBJ" "$WORK/apk/lib/arm64-v8a" "$WORK/assets/Games" "$WORK/res/mipmap-xxxhdpi" "$WORK/classes"
+mkdir -p "$OBJ" "$WORK/apk/lib/$ANDROID_ABI" "$WORK/assets/Games" "$WORK/res/mipmap-xxxhdpi" "$WORK/classes"
 
 # Each game's engine, then the list of games and recast's runtime, linked into libmain.so, which SDL's
 # Java launcher loads after libSDL3.so.
@@ -33,7 +35,7 @@ ENGINE_OBJS="$WORK/engine-objs.txt"
 : > "$ENGINE_OBJS"
 export NDK_CXX RT
 for g in $GAMES; do
-  GOBJ="$ROOT/build/$g/android/engine"
+  GOBJ="$ROOT/build/$g/android$ABI_SUFFIX/engine"
   mkdir -p "$GOBJ"
   if [ "$(. "$ROOT/games/$g/game.conf"; echo "${ENGINE:-unreal}")" = genie ]; then
     "$ROOT/engines/genie/build.sh" "$g" android "$GOBJ"
@@ -71,12 +73,12 @@ done
   printf ' };\nconst unsigned RecompGameCount = sizeof(RecompGames) / sizeof(RecompGames[0]);\n}\n'
 } > "$OBJ/game_list.cpp"
 $NDK_CXX -std=c++17 -O2 -w -I"$RT" -c "$OBJ/game_list.cpp" -o "$OBJ/game_list.o"
-$NDK_CXX -std=c++17 -O1 -g -w -I"$RT" -I"$OBJ" -I"$DEPS/include" -c "$RT/runtime.cpp" -o "$OBJ/runtime.o"
+$NDK_CXX -std=c++17 -O2 -g -w -I"$RT" -I"$OBJ" -I"$DEPS/include" -c "$RT/runtime.cpp" -o "$OBJ/runtime.o"
 set -- "$OBJ/game_list.o" "$OBJ/runtime.o"
 while IFS= read -r o; do set -- "$@" "$o"; done < "$ENGINE_OBJS"
-$NDK_CXX -shared -o "$WORK/apk/lib/arm64-v8a/libmain.so" "$@" -L"$DEPS/lib" -lSDL3 -lopenal -lvorbisfile -lvorbis -logg \
+$NDK_CXX -shared -o "$WORK/apk/lib/$ANDROID_ABI/libmain.so" "$@" -L"$DEPS/lib" -lSDL3 -lopenal -lvorbisfile -lvorbis -logg \
   -lz -lmediandk -landroid -llog -lOpenSLES -static-libstdc++ -Wl,-z,max-page-size=16384 -Wl,--no-undefined
-cp "$DEPS/lib/libSDL3.so" "$WORK/apk/lib/arm64-v8a/"
+cp "$DEPS/lib/libSDL3.so" "$WORK/apk/lib/$ANDROID_ABI/"
 
 # Assets: the fonts; each Unreal game's launcher and touch-control art (in Games/<id>/, unpacked at
 # start-up beside the game's files); and with several games the picker's background and cards.
@@ -125,6 +127,8 @@ cat > "$WORK/AndroidManifest.xml" <<EOF
     <application android:label="$SHOWN" android:icon="@mipmap/ic_launcher" android:allowBackup="false"
         android:theme="@android:style/Theme.NoTitleBar.Fullscreen" android:hardwareAccelerated="true"
         android:extractNativeLibs="false">
+        <!-- Lets simpleperf profile the app from adb shell (Android 10 and later). -->
+        <profileable android:shell="true" />
         <activity android:name="org.libsdl.app.SDLActivity" android:label="$SHOWN"
             android:screenOrientation="sensorLandscape" android:launchMode="singleInstance"
             android:windowSoftInputMode="adjustPan"
@@ -155,7 +159,7 @@ find "$WORK/classes" -name '*.class' > "$WORK/classes.txt"
   --min-sdk-version "$ANDROID_API" --target-sdk-version "$(basename "$(dirname "$ANDROID_JAR")" | sed 's/android-//')" \
   -A "$WORK/assets" "$WORK/res.zip"
 # Native libraries are stored uncompressed (extractNativeLibs is off), and everything 16 KB aligned.
-(cd "$WORK/apk" && zip -q "$WORK/unaligned.apk" classes.dex && zip -q -0 "$WORK/unaligned.apk" lib/arm64-v8a/*.so)
+(cd "$WORK/apk" && zip -q "$WORK/unaligned.apk" classes.dex && zip -q -0 "$WORK/unaligned.apk" lib/$ANDROID_ABI/*.so)
 "$BUILD_TOOLS/zipalign" -f -P 16 4 "$WORK/unaligned.apk" "$WORK/aligned.apk"
 KEY="$ROOT/build/android/debug.keystore"
 if [ ! -f "$KEY" ]; then
@@ -164,5 +168,5 @@ if [ ! -f "$KEY" ]; then
     -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=recast debug" >/dev/null 2>&1
 fi
 "$BUILD_TOOLS/apksigner" sign --ks "$KEY" --ks-pass pass:android --key-pass pass:android \
-  --out "$OUTDIR/$NAME.apk" "$WORK/aligned.apk"
-echo "built $OUTDIR/$NAME.apk"
+  --out "$OUTDIR/$NAME$ABI_SUFFIX.apk" "$WORK/aligned.apk"
+echo "built $OUTDIR/$NAME$ABI_SUFFIX.apk"

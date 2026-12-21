@@ -37,6 +37,10 @@ ${GAMES##* }=$a"
 done
 [ -n "$GAMES" ] || usage
 android_sdk() { (. "$ROOT/platform/android/ndk.sh") >/dev/null 2>&1; }
+case "${RECAST_ANDROID_ABI:-arm64-v8a}" in
+  arm64-v8a|x86_64) ;;
+  *) echo "RECAST_ANDROID_ABI should be arm64-v8a (the default) or x86_64" >&2; exit 2 ;;
+esac
 if [ "$CHOSEN" = 0 ]; then
   MAC=1
   xcrun --sdk iphoneos --show-sdk-path >/dev/null 2>&1 && IOS=1

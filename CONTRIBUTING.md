@@ -27,6 +27,13 @@ Headless runs are handy for testing without a window: `RECOMP_HEADLESS=1`, plus
 `REFLAUNCH_MAXFRAMES=<n>`, `RECOMP_SHOT_DIR=<dir>` / `RECOMP_SHOT_EVERY=<n>` for frame captures and
 `RECOMP_INPUT=frame:Key:press|release,...` for scripted input.
 
+`RECOMP_FPS=1` logs the frame rate every 300 frames; for the Harry Potter games' GPU renderer, also
+how each frame's time splits between the game, recording and submitting the GPU commands, and waiting
+for the display. Android has no command line, so settings go in `Android/data/<app>/files/env.txt` on
+the device, one `NAME=value` per line (`chmod 644` it if written with `adb shell`):
+`RECOMP_GAME_ID=<game>` skips the picker, and for the Harry Potter games `RECOMP_ARGS=<arguments>`
+passes the game arguments, such as a map to start in.
+
 ## Adding a game
 
 1. Add `games/<id>/game.conf` (copy an existing one): title, the retail executable the launcher

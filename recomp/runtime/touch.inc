@@ -28,7 +28,8 @@ static bool TouchUiEnabled()
 #endif
 }
 
-// Touch controls hide while a controller or keyboard is in use and return with the next touch.
+// Touch controls hide while a controller or keyboard is in use and return with the next touch (outside
+// iOS only a controller hides them: KeyboardMouseWithTouchUi).
 static bool TouchUiVisible = true;
 static void TouchUiHide() { TouchUiVisible = false; }
 
@@ -479,6 +480,32 @@ static void TouchEvent(const SDL_Event& e)
 		break;
 	}
 }
+
+// A mouse alongside the touch controls (KeyboardMouseWithTouchUi): its left button is a finger, so it
+// presses the on-screen buttons, drags to turn the camera, taps to cast and clicks in menus. (SDL's
+// own mouse-to-touch events are off for this: android.inc.)
+static const SDL_FingerID MouseFinger = (SDL_FingerID)0x4D6F7573;
+
+static void TouchMouseEvent(const SDL_Event& e)
+{
+	if (!TouchUiEnabled()) return;
+	// Mouse events SDL makes up from touches and the pen; those arrive as themselves.
+	SDL_MouseID which = e.type == SDL_EVENT_MOUSE_MOTION ? e.motion.which : e.button.which;
+	if (which == SDL_TOUCH_MOUSEID || which == SDL_PEN_MOUSEID) return;
+	UpdateLayout();
+	if (e.type == SDL_EVENT_MOUSE_MOTION)
+	{
+		if (e.motion.state & SDL_BUTTON_LMASK) FingerMove(MouseFinger, e.motion.x, e.motion.y);
+	}
+	else if (e.button.button == SDL_BUTTON_LEFT)
+	{
+		if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) FingerDown(MouseFinger, e.button.x, e.button.y);
+		else FingerUp(MouseFinger);
+	}
+}
+
+// The window lost focus, so the button-up may never come.
+static void TouchMouseCancel() { FingerUp(MouseFinger); }
 
 // Once per event pump: steer the menu cursor and drop gameplay holds when a menu opens.
 static void TouchFrame()

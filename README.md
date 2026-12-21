@@ -116,6 +116,14 @@ to `Android/data/local.recast.app/files/Games/<game>/Game` on the device's stora
 app, its app id in place of `local.recast.app`). The app shows only the games it finds there, and
 says where to put them if there are none. APKs are signed with a local debug key.
 
+### Android emulators on a PC
+
+Android emulators on Windows PCs (BlueStacks, LDPlayer, MuMu, Google's own) run x86_64 Android, where
+an ARM app runs only through a translator far too slow for these games. Build for them with
+`RECAST_ANDROID_ABI=x86_64`, e.g. `RECAST_ANDROID_ABI=x86_64 ./build.sh --android hp1 hp2 hp3`, which
+makes `recast-x86_64.apk` (or `<game>-x86_64.apk`) beside the ARM one. Set the emulator's graphics to
+Vulkan for the Harry Potter games. This build hasn't been tried in a Windows emulator yet.
+
 ### Performance
 
 Each game runs its logic on one processor core, as on the PC, so a phone's single-core speed matters

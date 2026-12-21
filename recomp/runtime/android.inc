@@ -4,6 +4,7 @@
 // USB); settings, saves and the log go beside it in Documents/. The picker's art and the fonts are in
 // the app's assets, which SDL reads through relative paths.
 #include <SDL3/SDL_main.h>
+#include <errno.h>
 #include <sys/stat.h>
 
 static void AndroidPrepareEnvironment()
@@ -43,11 +44,15 @@ static void AndroidPrepareEnvironment()
 		free(line);
 		fclose(env);
 	}
+	else if (errno != ENOENT)
+		fprintf(stderr, "recomp: can't read %senv.txt (%s); a file written with adb shell needs chmod 644\n", files.c_str(), strerror(errno));
 	if (const char* shots = getenv("RECOMP_SHOT_DIR")) mkdir(shots, 0755);
 	SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
 	// Touches and the stylus are handled directly (touch.inc), not as pretend mouse input.
 	SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
 	SDL_SetHint(SDL_HINT_PEN_MOUSE_EVENTS, "0");
 	SDL_SetHint(SDL_HINT_PEN_TOUCH_EVENTS, "0");
+	// Nor is a mouse turned into touches: it acts as a finger itself (TouchMouseEvent).
+	SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
 }
 
